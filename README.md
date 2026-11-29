@@ -2,9 +2,9 @@
 
 **Know what your code change can break — before you deploy it.**
 
-ImpactAnalyser is an evidence-backed engineering intelligence platform for analyzing the impact of database, API, and application changes. It combines deterministic static analysis with specialized agents for migration planning and verification.
+ImpactAnalyser is an evidence-backed engineering intelligence platform for analyzing the impact of database, API, and application changes. Its intended architecture combines deterministic static analysis with specialized agents for migration planning and verification.
 
-## Initial scope
+## Intended product scope
 
 - Python source analysis using `ast`
 - SQL schema/change analysis using SQLGlot where supported
@@ -14,7 +14,7 @@ ImpactAnalyser is an evidence-backed engineering intelligence platform for analy
 - Risk assessment, migration recommendations, and contract-test generation
 - CLI and web dashboard
 
-Oracle PL/SQL support starts conservatively: package, procedure, function, cursor, and embedded-SQL reference extraction. Unsupported constructs must be reported, not silently treated as understood.
+Planned Oracle PL/SQL extraction starts conservatively: package, procedure, function, cursor, and embedded-SQL reference extraction. Unsupported constructs must be reported, not silently treated as understood.
 
 ## Development setup
 
@@ -32,9 +32,9 @@ The first release is read-only. It analyzes checked-out repository files and sup
 
 ## Project status
 
-Early scaffold. The first implementation milestone is repository inventory, deterministic Python symbol extraction, and a normalized evidence model.
+The committed scaffold includes Python definition extraction, shared models, linker and graph primitives. The inspected working tree also contains repository inventory. See the [roadmap](docs/roadmap.md) for stage gates, [architecture](docs/architecture.md) for component maturity, [testing](docs/testing.md) for verification commands and [changelog](CHANGELOG.md) for unreleased changes.
 
-## Architecture guarantees
+## Architecture contracts
 
 - Adapters emit canonical URI-like identifiers and unresolved symbolic references; a separate linker resolves cross-adapter symbols.
 - Dependency edges carry explicit certainty (`confirmed`, `inferred`, `unknown`) and structured evidence (`file`, `line`, `snippet`, `rule_id`).

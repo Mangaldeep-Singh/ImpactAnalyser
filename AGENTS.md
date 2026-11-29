@@ -1,100 +1,31 @@
-# ImpactAnalyser — Agent Instructions
+# ImpactAnalyser — contributor instructions
 
-## Mission
-Build a reliable, evidence-backed change-impact analysis product. Prefer correctness and explicit uncertainty over broad but speculative claims.
+## Product and safety boundary
 
-## Engineering rules
-- Keep core analysis deterministic; use LLMs only for bounded interpretation and planning.
-- Every dependency finding must include source evidence and a confidence classification.
-- Distinguish confirmed, inferred, and unknown relationships.
-- Never claim complete Oracle PL/SQL parsing. Report unsupported syntax and coverage limits.
-- The initial product is read-only. Never execute migrations or modify scanned repositories.
-- Do not access production databases or require production credentials.
-- Add tests for every parser, analyzer, and risk rule.
-- Keep adapters isolated; normalize findings into shared core models.
-- Avoid broad exception swallowing and silent parser fallbacks.
+Build a maintainable change-impact analyzer whose findings can be checked against source. Prioritize correctness and explicit uncertainty. The initial product reads local artifacts only. Never execute scanned code, hooks, SQL or migrations, modify scanned repositories, or access production databases or credentials. Treat external inputs as untrusted. Validate paths, API inputs and uploads, handle temporary files safely, minimize sensitive logs and review dependency vulnerabilities. Document telemetry or external transmission before introducing it.
 
-## Workflow
-1. Inspect existing code and tests before editing.
-2. State a concise implementation plan for non-trivial changes.
-3. Implement the smallest coherent vertical slice.
-4. Add positive, negative, and unsupported-input tests.
-5. Run tests and lint; report exact commands and results.
-6. Update documentation when behavior or limitations change.
+## Plan and design
 
-## Evidence
-Use repository paths, line numbers, symbols, and snippets where possible. Never fabricate token counts, test results, dependencies, or coverage claims.
+- Work on one approved major stage at a time using the [roadmap](docs/roadmap.md). Identify the user workflow, functional and nonfunctional requirements, affected interfaces, dependencies, risks, unsupported cases and observable acceptance criteria. Inspect current code and tests before stating a concise plan. Resolve material ambiguity before implementation.
+- Follow the [architecture](docs/architecture.md) and [decision register](docs/adr/README.md). Preserve public compatibility unless a breaking change is approved and documented. Propose major design changes with alternatives and consequences before implementation.
+- Keep the core deterministic. Isolate adapters, emit shared Pydantic contracts with dialect-aware canonical IDs, and resolve references in a separate linker. Version external reports. Each dependency finding needs source evidence and certainty (confirmed, inferred or unknown). Keep confidence separate, propagate weakest-hop certainty and distinguish Git provenance from current source evidence.
+- Report unsupported SQL and Oracle PL/SQL constructs and coverage limits. Use AI only for bounded interpretation and planning based on structured findings.
 
-# Git Workflow and Commit History Rules
+## Implement and verify
 
-Git version control is mandatory for ImpactAnalyser.
+- Deliver the smallest coherent vertical slice. Use focused, typed modules and meaningful names. Avoid unrelated edits, unnecessary dependencies, premature abstractions, fake implementations and silent fallbacks. Handle failures explicitly and expose partial analysis.
+- Follow the [testing strategy](docs/testing.md). Test every parser, analyzer and risk rule, including positive, negative and unsupported inputs. Add integration, boundary, regression, property and end-to-end cases as applicable. Use controlled synthetic inputs and test databases.
+- Use configured lint, formatting, type, coverage and dependency checks as appropriate. Never weaken checks to pass. Bound resource use on large repositories. Consider incremental work where practical; measure parsing and graph traversal separately before adding caching or parallelism. Record workload, limits and deterministic output checks.
 
-## 1. Repository setup
-- Maintain the project in the GitHub repository `ImpactAnalyser`.
-- Use `main` as the stable branch.
-- Develop features in appropriately named branches, such as `feature/repository-inventory` or `feature/git-history-engine`.
-- Never commit directly to `main` unless explicitly instructed.
+## Stage gates and Definition of Done
 
-## 2. Commit frequency
-Codex must create commits periodically throughout implementation.
+- Small verified tasks within an approved stage may proceed autonomously. Update stage status against evidence after each task. Record dependencies and blockers; preserve design and testing gates. Obtain approval for major architecture or scope changes, destructive actions, history changes, pushes and external deployments. The initial-release production database prohibition applies throughout.
+- Close a task when acceptance criteria are met, the result is integrated, relevant tests, lint and type checks pass, errors and security/performance implications have been reviewed, documentation reflects behavior and limitations, and a reviewed focused local commit exists. Report skipped checks explicitly.
+- Maintain README usage, roadmap status, architecture, feasibility limits, ADRs, testing strategy, chronological development log and changelog with relevant changes. Distinguish observed working-tree behavior, committed functionality and planned work.
 
-Create a commit whenever:
-- A logically independent feature is completed.
-- A meaningful implementation step is completed and tested.
-- A bug fix is completed and regression tests pass.
-- A refactoring step is complete and existing tests pass.
-- Documentation or architecture changes form a coherent unit.
+## Git and reporting
 
-Do not wait until an entire milestone is complete.
-
-As a general guideline, commit after approximately 30–90 minutes of meaningful implementation work, or sooner when a logical unit is complete. This is a guideline, not a requirement to create artificial commits.
-
-## 3. Commit quality
-- Use Conventional Commits.
-- Keep commits small, focused and independently understandable.
-- Never combine unrelated changes in one commit.
-- Include relevant tests with implementation changes.
-- Never commit failing or knowingly broken code without explicit approval.
-- Do not create empty commits or misleading commit messages.
-
-Examples:
-- feat(inventory): add deterministic repository scanning
-- test(inventory): cover symlink and encoding edge cases
-- fix(git): handle detached HEAD repositories
-- refactor(graph): separate symbol resolution from adapters
-- docs(architecture): document canonical identifier strategy
-
-## 4. Before every commit
-1. Inspect `git status`.
-2. Review `git diff`.
-3. Check for accidentally modified or unrelated files.
-4. Run relevant tests and lint checks.
-5. Check for secrets, credentials, tokens, database dumps and generated files.
-6. Stage only the intended files.
-   Review `git diff --cached` before committing, including newly added files.
-7. Create the commit.
-8. Verify the commit with `git log -1` and `git status`.
-
-## 5. Git safety
-- Never use `git reset --hard`, force push, destructive checkout, or history rewriting without explicit approval.
-- Never amend or rewrite existing commits without explicit approval.
-- Never push to GitHub without explicit authorization.
-- Never commit `.env`, credentials, private keys, access tokens, or local database files.
-- Do not change the user's Git identity or GitHub authentication configuration.
-- Preserve user-created and uncommitted changes.
-- If the working tree contains unrelated user changes, do not overwrite or include them.
-
-## 6. End-of-session report
-At the end of every development session, report:
-- What was implemented.
-- Tests and lint checks executed and their results.
-- Commits created, including their hashes.
-- Remaining uncommitted changes, if any.
-- Current branch and working-tree status.
-- Next recommended task.
-
-## 7. GitHub synchronization
-- Local commits and GitHub pushes are separate operations.
-- Create local commits automatically when the above conditions are met.
-- Push only after explicit user authorization.
-- Never claim a change is backed up on GitHub unless the push succeeds.
+- Target the ImpactAnalyser GitHub repository with main as stable branch. Use named feature branches; direct main commits require explicit instruction. Preserve unrelated work, identity and authentication settings. Never commit credentials, tokens, keys, local databases, dumps or generated clutter.
+- Make small Conventional Commits after each verified feature slice, regression fix, refactor or coherent documentation change. About 30–90 minutes is a guideline; commit earlier at a meaningful boundary. Avoid empty, misleading or knowingly broken commits. Include tests with behavior changes.
+- Inspect status and complete diff, review new files and sensitive data, run relevant checks, stage only intended changes, inspect the cached diff, commit, then verify history and status. Never amend, rewrite, force push, hard reset or destructively check out without explicit approval. Push only with explicit authorization; confirm synchronization from a successful push.
+- Report stage/task ID, requirements delivered, files and decisions, exact checks/results, security and performance considerations, limitations, commit hashes, branch, worktree and synchronization status, roadmap status and next task. Never fabricate measurements, test results, dependencies or historical records.
