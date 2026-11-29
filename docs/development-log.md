@@ -23,3 +23,9 @@ Ran `.venv/Scripts/python.exe -m pytest -v -rs` after adding SQL, generic migrat
 Renamed master to main, fast-forwarded d30289d to a8e104b, and pushed main. Remote HEAD and refs/heads/main both resolved to a8e104b748986ec78ff5eed15481c70fc155798c. Stage 1 is complete. Stage 8 design began on a local documentation branch; its runtime and Stage 7 acceptance remain pending.
 
 Added the history design and proposed ADR-006; updated the ADR register, architecture, feasibility, testing and roadmap. Verification scope covers document links, Markdown and the staged change set. Application tests were not run for this documentation task. Locate this design commit with `git log --diff-filter=A -- docs/git-history-engine.md`. Next: review comparison semantics and index retention before implementation.
+
+## 2026-11-30 — Stage 7 local acceptance and Stage 9 Python identity
+
+Local main fast-forwarded to a2b8450. On the feature branch, 5e1b985 fixed inventory AST typing, scoped mypy import overrides to yaml and networkx, and added a Windows junction test. The non-administrator junction run passed. Built impactanalyser-0.1.0-py3-none-any.whl and installed it into a temporary clean venv. From outside the checkout its installed CLI scanned the repository tests (schema 1.0, five files, zero failures). Verified the import came from the venv and removed the temporary directory.
+
+23b7efe consolidated both Python producers on one qualified-ID extractor. Four layout regression cases failed before the change and passed afterward, including nested async methods and three-line shifts. On Windows, `.venv/Scripts/python.exe -m pytest -v -rs` reported 14 passed, 1 skipped in 1.58s (native symlink creation denied, WinError 1314). `.venv/Scripts/ruff.exe check src tests` returned `All checks passed!`; `.venv/Scripts/mypy.exe src/impactanalyser` returned `Success: no issues found in 13 source files`. Next acceptance check: native symlink coverage on a capable runner.
