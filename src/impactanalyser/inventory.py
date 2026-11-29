@@ -57,7 +57,7 @@ def migration(path: Path) -> str | None:
 def definitions(source: str, relative: Path) -> list[DependencyNode]:
     module = ".".join(relative.with_suffix("").parts)
     result = []
-    pending = [(ast.parse(source), "")]
+    pending: list[tuple[ast.AST, str]] = [(ast.parse(source), "")]
     while pending:
         node, scope = pending.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):

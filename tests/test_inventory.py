@@ -1,3 +1,5 @@
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -62,6 +64,24 @@ def test_link_loop(tmp_path):
     except OSError as exc:
         pytest.skip(str(exc))
     assert scan_repository(tmp_path).skipped_files[0].reason == "link"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory junction")
+def test_junction_loop(tmp_path):
+    # Use fixed relative arguments; the temporary path is supplied only as cwd.
+    creation = subprocess.run(
+        ["cmd.exe", "/d", "/c", "mklink", "/J", "loop", "."],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    if creation.returncode and "access is denied" in creation.stderr.lower():
+        pytest.skip(creation.stderr.strip())
+    creation.check_returncode()
+    try:
+        assert (tmp_path / "loop").is_junction()
+        report = scan_repository(tmp_path)
+        assert [(s.path, s.reason) for s in report.skipped_files] == [("loop", "link")]
+    finally:
+        (tmp_path / "loop").rmdir()
 
 
 def test_read_errors(tmp_path, monkeypatch):
