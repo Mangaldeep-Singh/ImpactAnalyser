@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 
 from impactanalyser.core.models import (
-    Certainty,
     DependencyEdge,
     DependencyNode,
     SymbolReference,

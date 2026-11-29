@@ -18,8 +18,22 @@ def test_dialect_identifiers_fold_unquoted_names_correctly() -> None:
 def test_path_certainty_uses_weakest_hop() -> None:
     evidence = [EvidenceRecord(file="x.py", line=1, rule_id="T")]
     edges = [
-        DependencyEdge(source_id="a", target_id="b", relationship="r", certainty=Certainty.CONFIRMED, confidence=1.0, evidence=evidence),
-        DependencyEdge(source_id="b", target_id="c", relationship="r", certainty=Certainty.INFERRED, confidence=0.65, evidence=evidence),
+        DependencyEdge(
+            source_id="a",
+            target_id="b",
+            relationship="r",
+            certainty=Certainty.CONFIRMED,
+            confidence=1.0,
+            evidence=evidence,
+        ),
+        DependencyEdge(
+            source_id="b",
+            target_id="c",
+            relationship="r",
+            certainty=Certainty.INFERRED,
+            confidence=0.65,
+            evidence=evidence,
+        ),
     ]
     assert path_certainty(edges) == Certainty.INFERRED
     assert path_confidence(edges) == 0.65

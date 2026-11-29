@@ -20,9 +20,18 @@ def _edge(source: str, target: str, file: str) -> DependencyEdge:
 
 def test_graph_returns_downstream_impacted_nodes() -> None:
     graph = DependencyGraph()
-    database = DependencyNode(id="pg://public/customer/column/id", name="id", node_type="column", source_file="schema.sql")
-    repository = DependencyNode(id="py://app.repo:CustomerRepo.get", name="get", node_type="function", source_file="repo.py")
-    endpoint = DependencyNode(id="api://GET:/customers/{id}", name="GET /customers/{id}", node_type="endpoint", source_file="api.py")
+    database = DependencyNode(
+        id="pg://public/customer/column/id", name="id", node_type="column", source_file="schema.sql"
+    )
+    repository = DependencyNode(
+        id="py://app.repo:CustomerRepo.get", name="get", node_type="function", source_file="repo.py"
+    )
+    endpoint = DependencyNode(
+        id="api://GET:/customers/{id}",
+        name="GET /customers/{id}",
+        node_type="endpoint",
+        source_file="api.py",
+    )
     graph.add_node(database)
     graph.add_node(repository)
     graph.add_node(endpoint)

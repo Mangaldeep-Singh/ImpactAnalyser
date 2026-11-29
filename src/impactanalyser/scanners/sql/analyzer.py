@@ -3,7 +3,6 @@
 import sqlglot
 from sqlglot.errors import ParseError
 
-
 SUPPORTED_DIALECTS = {"postgres", "sqlite", "oracle"}
 
 
