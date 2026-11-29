@@ -17,9 +17,21 @@ pytest discovers tests under tests/ with src on its path. mypy is a development 
 | Unit, parser and adapter contract | Python definitions, ID folding, certainty and working-tree inventory tests | Test positive, malformed and unsupported inputs per extraction rule; assert evidence locations, canonical IDs and certainty. |
 | Resolution and graph | Exact and ambiguous references, downstream traversal | Test case-sensitive collisions, cycles, parallel edges and traversal direction using independently specified expected consumers. |
 | Integration, CLI and end-to-end | Working-tree Typer tests exercise temporary checkout → report, failures and exit codes | Add installed-entry-point and multi-adapter change-to-impact scenarios. API contract tests follow service implementation. |
-| Git history | Planned | Build disposable repositories with merges, renames, missing bases and shallow history; verify provenance. |
+| Git history | Design only | Build disposable repositories for the [Stage 8 contract](git-history-engine.md). Compare indexed and cold results using the cases below. |
 | Regression and property checks | Deterministic inventory comparison | Retain a minimized synthetic fixture per defect. Permute inputs and assert invariant output, using parametrization before adding dependencies. |
 | Security | Read-error simulations and conditional link-loop test | Exercise links, junctions, bounded reads and inert source; verify no repository writes, secret leakage or unintended execution. |
 | Performance | No recorded benchmark baseline | Fix workload, interpreter and graph shape; report elapsed-time spread, peak memory and output equivalence. |
 
 Use synthetic repositories and supplied schema/API artifacts. Keep credentials and production data out of fixtures. CI configuration is pending. Use the [strategy template](templates/testing-strategy-template.md) for stage-specific gates.
+
+### Stage 8 acceptance fixtures (planned)
+
+| Fixture | Expected observation |
+|---|---|
+| Shallow clone; subsequently deepen | Missing parent is reported as partial; after deepening, results equal a cold rebuild. |
+| Detached HEAD | Report resolves the SHA and emits a null branch. |
+| Rename and deletion | Both rename paths are retained; a deleted definition is read from the parent blob. |
+| Two-parent merge | First-parent and all-parent modes label the comparison base; frequency deduplicates child commits. |
+| Missing revision or merge base | Required comparison exits 1 with a diagnostic; missing optional blame yields partial coverage. |
+| Two files repeatedly changed together | Frequency and blame appear only as historical evidence. Source graph edges and certainty match a source-only run. |
+| Interrupted index update or changed ref | Restart matches a cold analysis; stale generations cannot leak into the selected ref. |

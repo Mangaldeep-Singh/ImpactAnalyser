@@ -15,3 +15,5 @@ This qualitative assessment distinguishes demonstrated primitives from validatio
 | Security | Checkout text, links and configurations are untrusted. A changing checkout can invalidate a prior path check. | Use stationary fixtures, safe loaders, bounded inputs and offline analysis. Review redaction and output limits before exposing a service. |
 
 See the [threat model](threat_model.md) and [testing strategy](testing.md). Performance budgets, Oracle coverage breadth and storage retention remain open.
+
+Git history design risk: a shallow boundary, ambiguous merge base or rewritten ref changes the reachable evidence. Compare an incremental index with a cold walk after each change. Treat blame as attribution metadata; validate incident links independently before reporting correlation. See the [Stage 8 design](git-history-engine.md).

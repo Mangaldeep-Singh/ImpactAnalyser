@@ -18,7 +18,7 @@ flowchart LR
 | Component | Responsibility and interface | Inspection evidence and maturity |
 |---|---|---|
 | Repository inventory | Local path and exclusions → sorted, versioned InventoryReport with failures and skips | Working-tree inventory.py and CLI; stationary checkout assumption |
-| Git intelligence | Revision pair → changed paths, revision identifiers and provenance | Planned; keep historical association separate from source evidence |
+| Git intelligence | Revision pair → parent-relative file changes and revision-scoped symbol evidence | [Stage 8 design](git-history-engine.md) proposed; runtime pending. Historical associations remain separate from source edges. |
 | Python adapter | Source → definitions with line locations | AST extraction exists; inventory and legacy single-file scanner use different ID schemes |
 | SQL and PostgreSQL | Dialect and text → parsed statements, eventually declarations and references | SQLGlot helper returns rendered SQL; PostgreSQL adapter and dependency extraction planned |
 | Oracle | PL/SQL declarations and anchors → nodes and unresolved references | Current module returns static coverage text. Extraction and per-source coverage findings planned |

@@ -17,3 +17,9 @@ Documentation check results: 16 Markdown files checked for balanced fences, 17 l
 Configured the requested origin locally. GitHub advertised zero refs. Local master remains at d30289d; stable branch policy still needs reconciliation. Committed the skill library (751523d), independent lint cleanup (6c567ad) and inventory engine, CLI, schema, tests, packaging and usage (a0f7533).
 
 Ran `.venv/Scripts/python.exe -m pytest -v -rs` after adding SQL, generic migration directory and Liquibase assertions: 9 passed, 1 skipped in 2.27s. Windows denied native symlink creation (1314). `.venv/Scripts/python.exe -m ruff check src tests` returned `All checks passed!`. Repository scan exited 0; missing root exited 1. Next checks: resolve stable branch policy and verify link traversal and clean installation on a capable runner.
+
+## 2026-11-30 — Stage 1 closure and Stage 8 design
+
+Renamed master to main, fast-forwarded d30289d to a8e104b, and pushed main. Remote HEAD and refs/heads/main both resolved to a8e104b748986ec78ff5eed15481c70fc155798c. Stage 1 is complete. Stage 8 design began on a local documentation branch; its runtime and Stage 7 acceptance remain pending.
+
+Added the history design and proposed ADR-006; updated the ADR register, architecture, feasibility, testing and roadmap. Verification scope covers document links, Markdown and the staged change set. Application tests were not run for this documentation task. Locate this design commit with `git log --diff-filter=A -- docs/git-history-engine.md`. Next: review comparison semantics and index retention before implementation.
