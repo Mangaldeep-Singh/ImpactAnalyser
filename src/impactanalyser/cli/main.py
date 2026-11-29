@@ -1,15 +1,47 @@
 """ImpactAnalyser command-line interface."""
 
 import json
+from enum import StrEnum
 from pathlib import Path
+from typing import Annotated
 
 import typer
 
 from impactanalyser import __version__
+from impactanalyser.inventory import scan_repository
 from impactanalyser.scanners.oracle.adapter import coverage_report
 from impactanalyser.scanners.python.scanner import scan_python_file
 
 app = typer.Typer(no_args_is_help=True, help="Analyze the impact of software changes.")
+
+
+class OutputFormat(StrEnum):
+    json = "json"
+    text = "text"
+
+
+@app.command()
+def scan(
+    path: Path,
+    format: OutputFormat = OutputFormat.text,
+    exclude: list[str] = typer.Option(None, "--exclude"),  # noqa: B008
+    max_bytes: int = typer.Option(2_000_000, min=0),
+) -> None:
+    """Inventory a local repository."""
+    try:
+        report = scan_repository(path, tuple(exclude or ()), max_bytes)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Cannot scan repository: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if format == OutputFormat.json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        for item in report.files:
+            typer.echo(f"{item.file_type} {item.path}")
+        for failure in report.parse_failures:
+            typer.echo(f"{failure.error_type} {failure.path}")
+        for skip in report.skipped_files:
+            typer.echo(f"{skip.reason} {skip.path}")
 
 
 @app.callback()
@@ -25,8 +57,8 @@ def version_info() -> None:
 
 @app.command()
 def scan_python(
-    path: Path = typer.Argument(..., exists=True, file_okay=True, dir_okay=False),
-    repository_root: Path = typer.Option(Path.cwd(), "--root", help="Repository root"),
+    path: Annotated[Path, typer.Argument(exists=True, file_okay=True, dir_okay=False)],
+    repository_root: Annotated[Path, typer.Option("--root", help="Repository root")] = Path("."),
 ) -> None:
     """Extract Python class and function definitions from one file."""
     nodes = scan_python_file(path, repository_root)

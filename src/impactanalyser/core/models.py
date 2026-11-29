@@ -1,7 +1,7 @@
 """Canonical, evidence-backed intermediate representation shared by adapters."""
 
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -77,6 +77,13 @@ class InventoryFile(BaseModel):
     path: str
     file_type: str
     size_bytes: int
+    migration: str | None = None
+    symbols: list[DependencyNode] = Field(default_factory=list)
+
+
+class SkippedFile(BaseModel):
+    path: str
+    reason: str
 
 
 class ParseFailure(BaseModel):
@@ -90,8 +97,8 @@ class ParseFailure(BaseModel):
 class InventoryReport(BaseModel):
     """Versioned, deterministic JSON contract for repository inventory output."""
 
-    schema_version: str = "1.0"
+    schema_version: Literal["1.0"] = "1.0"
     repository_root: str
     files: list[InventoryFile] = Field(default_factory=list)
     parse_failures: list[ParseFailure] = Field(default_factory=list)
-    skipped_files: list[str] = Field(default_factory=list)
+    skipped_files: list[SkippedFile] = Field(default_factory=list)

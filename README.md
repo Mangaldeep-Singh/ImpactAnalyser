@@ -28,6 +28,15 @@ pytest
 
 ## Safety boundary
 
+Run `impactanalyser scan ./sample-project --format json` for a version 1.0 inventory.
+Use repeated `--exclude NAME` options for exact names or relative paths and
+`--max-bytes N` to override the 2,000,000-byte limit. Scan a stationary checkout.
+Links and junctions are skipped. SQL and PL/SQL are classified by extension.
+Migration labels reflect directory or filename conventions. JSON/YAML detection
+checks a top-level OpenAPI version marker. Unknown file types receive metadata only.
+Per-file failures are included in successful reports. Root errors exit 1 and
+invalid invocations exit 2.
+
 The first release is read-only. It analyzes checked-out repository files and supplied schema/API artifacts. It must not connect to production databases, execute migrations, or modify application code automatically.
 
 ## Project status
