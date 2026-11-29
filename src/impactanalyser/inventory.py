@@ -1,20 +1,18 @@
 """Local, deterministic inventory of a stationary checkout."""
 
-import ast
 import json
 import stat
 from pathlib import Path
 
 import yaml
 
-from impactanalyser.core.identifiers import python_symbol_id
 from impactanalyser.core.models import (
-    DependencyNode,
     InventoryFile,
     InventoryReport,
     ParseFailure,
     SkippedFile,
 )
+from impactanalyser.scanners.python.scanner import definitions
 
 EXCLUDED = frozenset(
     {
@@ -52,28 +50,6 @@ def migration(path: Path) -> str | None:
     if path.name.lower().startswith("db.changelog."):
         return "liquibase"
     return None
-
-
-def definitions(source: str, relative: Path) -> list[DependencyNode]:
-    module = ".".join(relative.with_suffix("").parts)
-    result = []
-    pending: list[tuple[ast.AST, str]] = [(ast.parse(source), "")]
-    while pending:
-        node, scope = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            scope += node.name
-            result.append(
-                DependencyNode(
-                    id=python_symbol_id(module, scope),
-                    name=node.name,
-                    node_type="class" if isinstance(node, ast.ClassDef) else "function",
-                    source_file=relative.as_posix(),
-                    source_line=node.lineno,
-                )
-            )
-            scope += "."
-        pending.extend((child, scope) for child in reversed(list(ast.iter_child_nodes(node))))
-    return result
 
 
 def scan_repository(
