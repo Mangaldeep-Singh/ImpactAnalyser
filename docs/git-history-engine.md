@@ -1,6 +1,6 @@
 # Stage 8 — Git history and change intelligence
 
-Design proposal, 2026-11-30. The published baseline supplies inventory, shared models and a linker. The following modules, commands and index are proposed. Stage 7 acceptance remains an implementation prerequisite.
+Design proposal, 2026-11-30. The published baseline supplies inventory, shared models and a linker. The following modules, commands and index are proposed. Stage 7 received MVP acceptance on 2026-12-01 with the native symlink test deferred.
 
 ## Boundary and interfaces
 
@@ -24,7 +24,7 @@ Compare resolved **source** edge sets per snapshot. Identity includes source ID,
 - `FileDelta` records parent and child revisions, change kind, nullable old/new path and blob IDs, and old/new line ranges. An addition has no old side; deletion has no new side.
 - `SymbolOccurrence` identifies revision, blob, path, lines and canonical node ID when resolved. `DependencyEvent` contains parent-relative event kind, edge identity, certainty and before/after source evidence (revision, file, line, snippet or reference, rule ID).
 - `BlameSpan` associates a revision/path/line interval with an attributed commit and origin path/line where available. Boundary and unavailable states are explicit. Attribution does not identify responsibility for defects.
-- `HistoryReport` carries schema version, repository ID, requested selectors, resolved commit SHA, nullable branch for detached HEAD, effective base commit, merge policy, UTC analysis timestamp, coverage diagnostics and ordered results. Sort by parent ordinal, path and line; exclude the run timestamp from comparisons of deterministic findings.
+- The MVP-approved [history compare report v1](day-30-mvp.md#one-report-across-cli-storage-and-http) defines the comparison response, evidence revision labels and worked JSON body for CLI, persistence and HTTP. Order results deterministically by parent ordinal where applicable, then path, line and rule. Commit analysis and history queries are separate future operations.
 
 ## SQLite proposal
 
@@ -41,7 +41,7 @@ Use one private index per repository outside the checkout. Table keys below are 
 | change_frequency | Derived query over reachable commits in an explicit time window. Count distinct child commits per path or resolved node; disclose rename policy and deduplicate merge-parent comparisons. |
 | incident_links | Optional external incident ID, verified source reference, linked SHA and mapping basis. Enable only with authorized, reliable incident data and traceable mappings. Missing data yields unavailable correlation. |
 | checkpoints | Key (ref, analysis fingerprint), indexed tip, history boundary/completeness, schema version. Fingerprint adapter versions, exclusions and merge policy. |
-| reports | Run ID, schema version, head SHA, branch, base SHA, UTC analysis timestamp, fingerprint and partial-result diagnostics. |
+| reports | For the demo, use the [report retrieval contract](day-30-mvp.md#sqlite-report-retrieval-contract). Any future index-specific lookup metadata stays outside the comparison response. |
 
 Index updates and invalidation are specified in [proposed ADR-006](adr/0006-git-history-index.md).
 
