@@ -1,0 +1,286 @@
+"""Bounded, read-only access to local Git objects."""
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from threading import Thread
+
+from impactanalyser.history.models import BlameLine, Comparison, FileDelta, Revision
+
+_OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_SELECTOR = re.compile(r"[A-Za-z0-9_./~^@{}+\-]{1,512}")
+_MAX_OUTPUT = 16 * 1024 * 1024
+
+
+class HistoryError(ValueError):
+    """The requested history is unavailable or invalid."""
+
+
+class GitReader:
+    def __init__(self, path: Path) -> None:
+        self.root = path.resolve()
+        try:
+            executable = shutil.which("git", path=os.defpath if os.name != "nt" else None)
+        except OSError as exc:
+            raise HistoryError("Git executable unavailable") from exc
+        if not executable or not Path(executable).is_absolute():
+            raise HistoryError("Git executable unavailable")
+        self.executable = executable
+        self.root = Path(self._git("rev-parse", "--show-toplevel").decode().rstrip("\r\n"))
+        self.git_dir = Path(self._git("rev-parse", "--absolute-git-dir").decode().rstrip("\r\n"))
+
+    def _git(self, *args: str, accepted: tuple[int, ...] = (0,)) -> bytes:
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        env.update(
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_TERMINAL_PROMPT="0",
+            GIT_LITERAL_PATHSPECS="1",
+            GIT_PROTOCOL_FROM_USER="0",
+            LC_ALL="C",
+        )
+        command = [
+            self.executable,
+            "--no-pager",
+            "--no-optional-locks",
+            "--no-replace-objects",
+            "--no-lazy-fetch",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            f"core.hooksPath={os.devnull}",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "core.quotePath=true",
+            *args,
+        ]
+        try:
+            with subprocess.Popen(
+                command,
+                cwd=self.root,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            ) as proc:
+                result = bytearray()
+
+                def drain() -> None:
+                    assert proc.stdout is not None
+                    result.extend(proc.stdout.read(_MAX_OUTPUT + 1))
+                    if len(result) > _MAX_OUTPUT:
+                        proc.kill()
+
+                reader = Thread(target=drain)
+                reader.start()
+                try:
+                    status = proc.wait(timeout=30)
+                except subprocess.TimeoutExpired as exc:
+                    proc.kill()
+                    raise HistoryError(f"Git {args[0]} timed out") from exc
+                finally:
+                    reader.join()
+        except OSError as exc:
+            raise HistoryError(f"Cannot run Git {args[0]}") from exc
+        if len(result) > _MAX_OUTPUT:
+            raise HistoryError(f"Git {args[0]} output limit exceeded")
+        if status not in accepted:
+            raise HistoryError(f"Git {args[0]} could not complete (exit {status})")
+        return bytes(result)
+
+    @property
+    def shallow(self) -> bool:
+        return self._git("rev-parse", "--is-shallow-repository").strip() == b"true"
+
+    def refs(self) -> tuple[str, ...]:
+        return tuple(
+            self._git(
+                "for-each-ref", "--sort=refname", "--format=%(refname)", "refs/heads", "refs/tags"
+            )
+            .decode()
+            .splitlines()
+        )
+
+    def resolve(self, selector: str) -> str:
+        if not _SELECTOR.fullmatch(selector) or selector.startswith("-"):
+            raise HistoryError("Invalid revision selector")
+        try:
+            sha = (
+                self._git("rev-parse", "--verify", "--end-of-options", f"{selector}^{{commit}}")
+                .decode()
+                .strip()
+            )
+        except HistoryError as exc:
+            raise HistoryError("Revision unavailable") from exc
+        if not _OID.fullmatch(sha):
+            raise HistoryError("Invalid resolved object ID")
+        return sha
+
+    def compare(self, base: str, head: str) -> Comparison:
+        base_tip, head_sha = self.resolve(base), self.resolve(head)
+        bases = self._git("merge-base", "--all", base_tip, head_sha, accepted=(0, 1)).splitlines()
+        if len(bases) != 1:
+            raise HistoryError("Comparison requires a unique available merge base")
+        ref = self._git("symbolic-ref", "--quiet", "HEAD", accepted=(0, 1)).decode().strip()
+        branch = ref.removeprefix("refs/heads/") if head == "HEAD" and ref else None
+        if head != "HEAD":
+            branch = next(
+                (
+                    b
+                    for b in (head, head.removeprefix("refs/heads/"))
+                    if f"refs/heads/{b}" in self.refs()
+                ),
+                None,
+            )
+        return Comparison(
+            requested_base=base,
+            requested_head=head,
+            base_tip_sha=base_tip,
+            merge_base_sha=bases[0].decode(),
+            head_sha=head_sha,
+            branch=branch,
+        )
+
+    def revision(self, selector: str) -> Revision:
+        sha = self.resolve(selector)
+        header, _, message = self._git("cat-file", "commit", sha).partition(b"\n\n")
+        entries: dict[bytes, list[bytes]] = {}
+        for line in header.split(b"\n"):
+            if not line.startswith(b" "):
+                key, _, value = line.partition(b" ")
+                entries.setdefault(key, []).append(value)
+        parents = tuple(x.decode() for x in entries.get(b"parent", []))
+        author = entries[b"author"][0].rsplit(b" ", 2)[0].decode("utf-8", "replace")
+        timestamp = int(entries[b"committer"][0].rsplit(b" ", 2)[1])
+        return Revision(
+            sha=sha,
+            tree=entries[b"tree"][0].decode(),
+            parents=parents,
+            author=author,
+            timestamp=timestamp,
+            message=message.decode("utf-8", "replace").rstrip("\n"),
+            merge=len(parents) > 1,
+        )
+
+    def reachable(self, selector: str, since: str | None = None) -> list[str]:
+        args = [self.resolve(selector)]
+        if since is not None:
+            args.append("^" + self.resolve(since))
+        return self._git("rev-list", "--topo-order", *args).decode().splitlines()
+
+    def diff(self, child: str, parent: str | None = None) -> list[FileDelta]:
+        child = self.resolve(child)
+        if parent is None:
+            if self.revision(child).parents:
+                raise HistoryError("A non-root commit requires a comparison parent")
+            revisions = ["--root", child]
+        else:
+            parent = self.resolve(parent)
+            revisions = [parent, child]
+        fields = iter(
+            self._git(
+                "diff-tree",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-commit-id",
+                "-r",
+                "--raw",
+                "--no-abbrev",
+                "-z",
+                "-M",
+                *revisions,
+                "--",
+            )
+            .rstrip(b"\0")
+            .split(b"\0")
+        )
+        result = []
+        for entry in fields:
+            if not entry:
+                continue
+            _, _, old, new, status = entry.decode("ascii").split()
+            path = next(fields).decode("utf-8")
+            kind = status[0]
+            new_path = next(fields).decode("utf-8") if kind == "R" else path
+            result.append(
+                FileDelta(
+                    parent=parent,
+                    child=child,
+                    kind=kind,
+                    old_path=None if kind == "A" else path,
+                    new_path=None if kind == "D" else new_path,
+                    old_blob=None if kind == "A" else old,
+                    new_blob=None if kind == "D" else new,
+                    similarity=int(status[1:]) if kind == "R" else None,
+                )
+            )
+        return sorted(result, key=lambda d: (d.new_path or d.old_path or "", d.kind))
+
+    def blame(self, selector: str, path: str) -> list[BlameLine]:
+        if (
+            not path
+            or "\0" in path
+            or "\\" in path
+            or any(p in ("", ".", "..") for p in path.split("/"))
+        ):
+            raise HistoryError("Expected a repository-relative POSIX path")
+        raw = self._git(
+            "blame",
+            "--line-porcelain",
+            "--no-textconv",
+            "--ignore-revs-file",
+            "",
+            self.resolve(selector),
+            "--",
+            path,
+        )
+        result = []
+        sha, origin, line, boundary, origin_path = "", 0, 0, False, path
+        for field in raw.split(b"\n"):
+            parts = field.split()
+            if (
+                parts
+                and _OID.fullmatch(parts[0].decode("ascii", "ignore"))
+                and len(parts) in (3, 4)
+            ):
+                sha, origin, line = parts[0].decode(), int(parts[1]), int(parts[2])
+                boundary, origin_path = False, path
+            elif field == b"boundary":
+                boundary = True
+            elif field.startswith(b"filename "):
+                origin_path = _decode_path(field[9:])
+            elif field.startswith(b"\t"):
+                result.append(
+                    BlameLine(
+                        sha=sha,
+                        origin_line=origin,
+                        line=line,
+                        origin_path=origin_path,
+                        boundary=boundary,
+                    )
+                )
+        return result
+
+
+def _decode_path(raw: bytes) -> str:
+    if not raw.startswith(b'"'):
+        return raw.decode("utf-8")
+    escapes = {
+        b"t": b"\t",
+        b"n": b"\n",
+        b"r": b"\r",
+        b"b": b"\b",
+        b"f": b"\f",
+        b"a": b"\a",
+        b"v": b"\v",
+        b'"': b'"',
+        b"\\": b"\\",
+    }
+    return re.sub(
+        rb"\\([0-7]{3}|.)",
+        lambda m: bytes([int(m[1], 8)]) if len(m[1]) == 3 else escapes[m[1]],
+        raw[1:-1],
+    ).decode("utf-8")
