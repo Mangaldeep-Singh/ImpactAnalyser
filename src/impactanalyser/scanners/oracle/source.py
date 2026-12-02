@@ -7,7 +7,7 @@ from urllib.parse import quote
 from sqlglot import exp
 
 from impactanalyser.core.identifiers import oracle_column_id, oracle_identifier, oracle_object_id
-from impactanalyser.core.models import AdapterResult
+from impactanalyser.core.models import AdapterResult, Certainty
 from impactanalyser.core.observations import Observations
 from impactanalyser.core.sql_source import identifier, line_at, sql_statements
 
@@ -22,7 +22,12 @@ _ANCHOR = re.compile(rf"({_NAME}(?:\s*\.\s*(?:{_ID}))?)\s*%(ROWTYPE|TYPE)\b", re
 _LINK = re.compile(rf"@\s*({_NAME})", re.I)
 _DYNAMIC = re.compile(r"\bEXECUTE\s+IMMEDIATE\b|\bDBMS_SQL\b|\|\|", re.I)
 _SUBPROGRAM = re.compile(rf"\b(PROCEDURE|FUNCTION)\s+({_ID})", re.I)
-_LEX = re.compile(r""""(?:[^"]|"")*"|--[^\n]*|/\*[\s\S]*?\*/|'(?:[^']|'')*'""")
+_LEX = re.compile(
+    r"""\b(?:n?q)'(?:\[[\s\S]*?\]|\{[\s\S]*?\}|\([\s\S]*?\)|<[\s\S]*?>|"""
+    r"""(?P<delimiter>[^\s\[\{(<])[\s\S]*?(?P=delimiter))'|"""
+    r""""(?:[^"]|"")*"|--[^\n]*|/\*[\s\S]*?\*/|'(?:[^']|'')*'""",
+    re.IGNORECASE,
+)
 
 
 def _mask(source: str, *, quotes: bool) -> str:
@@ -127,7 +132,16 @@ def analyze_oracle(source: str, file: str, default_schema: str | None = None) ->
                 target_kind = "table"
             else:
                 target_kind = kind
-            out.reference(owner, match[1], target_kind, line, rule)
+            parts = _parts(match[1])
+            explicit = pattern is _ANCHOR and len(parts) == (2 if target_kind == "table" else 3)
+            out.reference(
+                owner,
+                match[1],
+                target_kind,
+                line,
+                rule,
+                certainty=Certainty.CONFIRMED if explicit else Certainty.INFERRED,
+            )
             if pattern is _LINK:
                 out.unknown(line, rule, "Remote database link cannot be resolved from source")
     for match in _DYNAMIC.finditer(keywords):

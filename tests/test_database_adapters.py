@@ -194,3 +194,36 @@ def test_malformed_or_unsupported_migrations(source, file, framework):
     result = analyze_migration(source, file, framework)
     assert result.boundaries
     assert not _operations(result)
+
+
+def test_review_postgres_aliases_and_oracle_alternative_quoting():
+    invalid = analyze_postgres("SELECT x.id FROM t x JOIN u x ON TRUE", "query.sql")
+    assert invalid.boundaries[0].evidence[0].rule_id == "postgres.query_scope"
+    valid = analyze_postgres("SELECT a.id, b.id FROM t a JOIN u b ON a.id=b.id", "query.sql")
+    assert {r.qualifier for r in valid.references if r.expected_types == ["column"]} == {"a", "b"}
+    oracle = analyze_oracle(
+        "BEGIN\n x := q'[it's a CREATE TABLE HR.GHOST (X NUMBER);]';\n x HR.EMP.EMAIL%TYPE;\nEND;",
+        "schema.pls",
+    )
+    assert len(oracle.nodes) == 1
+    assert oracle.references[0].certainty.value == "confirmed"
+    assert oracle.references[0].evidence[0].line == 3
+
+
+def test_review_migration_constraint_and_downgrade():
+    result = analyze_migration("ALTER TABLE t DROP CONSTRAINT fk", "schema.sql", "flyway")
+    assert result.boundaries and not _operations(result)
+    result = analyze_migration(
+        'def upgrade():\n    op.drop_table("x")\ndef downgrade():\n    op.create_table("x")',
+        "change.py",
+        "alembic",
+    )
+    assert [n.metadata.get("phase") for n in result.nodes[1:]] == ["upgrade", "downgrade"]
+
+
+def test_postgres_insert_column_list_preserves_name_and_location():
+    result = analyze_postgres('INSERT INTO App.T (\n"ExternalRefId") VALUES (1)', "x.sql")
+    column = next(r for r in result.references if r.expected_types == ["column"])
+    assert (column.symbol, column.namespace_hint, column.evidence[0].line) == (
+        "ExternalRefId", "pg://app/t", 2,
+    )

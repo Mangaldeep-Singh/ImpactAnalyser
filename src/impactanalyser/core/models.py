@@ -48,6 +48,7 @@ class SymbolReference(BaseModel):
     symbol: str
     expected_types: list[str] = Field(default_factory=list)
     namespace_hint: str | None = None
+    qualifier: str | None = None
     evidence: list[EvidenceRecord] = Field(default_factory=list)
     certainty: Certainty = Certainty.INFERRED
     confidence: float = Field(ge=0.0, le=1.0)
@@ -103,7 +104,16 @@ class AdapterResult(BaseModel):
                 item.certainty != Certainty.UNKNOWN for item in record.evidence
             ):
                 raise ValueError("Unknown boundaries require unknown evidence certainty")
+            if isinstance(record, (DependencyEdge, SymbolReference)):
+                order = {Certainty.UNKNOWN: 0, Certainty.INFERRED: 1, Certainty.CONFIRMED: 2}
+                if not any(
+                    item.certainty is not None and order[item.certainty] >= order[record.certainty]
+                    for item in record.evidence
+                ):
+                    raise ValueError("Claim certainty exceeds its source evidence")
         local = {node.id for node in self.nodes}
+        if len(local) != len(self.nodes):
+            raise ValueError("Adapter result contains duplicate canonical nodes")
         if any(edge.source_id not in local or edge.target_id not in local for edge in self.edges):
             raise ValueError("Adapter edges must connect local nodes")
         if any(ref.source_id not in local for ref in self.references):

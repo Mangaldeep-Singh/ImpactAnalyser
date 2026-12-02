@@ -3,6 +3,7 @@
 import ast
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from impactanalyser.core.identifiers import api_operation_id, python_symbol_id
 from impactanalyser.core.models import AdapterResult
@@ -64,20 +65,20 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
             scope = scopes.get((node_ast.lineno, node_ast.name), scope)
         if isinstance(node_ast, ast.Import):
             for alias in node_ast.names:
-                out.reference(owner, alias.name, "module", node_ast.lineno, "python.import")
+                out.reference(scope, alias.name, "module", node_ast.lineno, "python.import")
         elif isinstance(node_ast, ast.ImportFrom):
             prefix = "." * node_ast.level + (node_ast.module or "")
             for alias in node_ast.names:
                 separator = "." if node_ast.module else ""
                 out.reference(
-                    owner,
+                    scope,
                     prefix + separator + alias.name,
                     "python_symbol",
                     node_ast.lineno,
                     "python.from_import",
                 )
         elif isinstance(node_ast, ast.ClassDef):
-            _mapping(node_ast, module, owner, out)
+            _mapping(node_ast, scope, out)
         elif isinstance(node_ast, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for decorator in node_ast.decorator_list:
                 if isinstance(decorator, ast.Call):
@@ -103,7 +104,7 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
     return out.result()
 
 
-def _mapping(node: ast.ClassDef, module: str, owner: str, out: Observations) -> None:
+def _mapping(node: ast.ClassDef, owner: str, out: Observations) -> None:
     for statement in node.body:
         name, value = _assignment(statement)
         if name != "__tablename__":
@@ -113,7 +114,7 @@ def _mapping(node: ast.ClassDef, module: str, owner: str, out: Observations) -> 
             out.unknown(statement.lineno, "python.orm_table_dynamic", "Dynamic ORM table name")
             return
         table_id = out.node(
-            python_symbol_id(module, f"{node.name}.<table>"),
+            f"{owner}.%3Ctable%3E",
             table,
             "orm_table",
             statement.lineno,
@@ -129,7 +130,7 @@ def _mapping(node: ast.ClassDef, module: str, owner: str, out: Observations) -> 
                 continue
             column_name = (_string(call.args[0]) if call.args else None) or prop
             column_id = out.node(
-                python_symbol_id(module, f"{node.name}.<column>.{prop}"),
+                f"{owner}.%3Ccolumn%3E.{prop}",
                 column_name,
                 "orm_column",
                 column.lineno,
@@ -172,13 +173,21 @@ def _call(call: ast.Call, owner: str, out: Observations) -> None:
             )
     elif receiver in {"requests", "httpx", "client"} and method in _METHODS:
         target = _string(arg)
-        if target and target.startswith("/"):
+        try:
+            url = urlsplit(target) if target else None
+        except ValueError:
+            url = None
+        if url and (
+            (not url.scheme and not url.netloc and url.path.startswith("/"))
+            or (url.scheme in {"http", "https"} and url.netloc)
+        ):
             out.reference(
                 owner,
-                api_operation_id(method, target),
+                api_operation_id(method, url.path or "/"),
                 "operation",
                 call.lineno,
                 "python.http_call",
+                qualifier=url.netloc or None,
             )
         else:
             out.unknown(call.lineno, "python.http_dynamic", "HTTP target not resolved")

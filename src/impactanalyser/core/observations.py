@@ -83,15 +83,18 @@ class Observations:
         line: int,
         rule: str,
         namespace: str | None = None,
+        *,
+        qualifier: str | None = None,
+        certainty: Certainty = Certainty.INFERRED,
     ) -> None:
-        certainty = Certainty.INFERRED
         self.references.append(
             SymbolReference(
                 source_id=owner,
                 symbol=symbol,
                 expected_types=[kind],
                 namespace_hint=namespace,
-                confidence=0.5,
+                qualifier=qualifier,
+                confidence=1 if certainty == Certainty.CONFIRMED else 0.5,
                 certainty=certainty,
                 evidence=self.evidence(line, rule, certainty),
             )

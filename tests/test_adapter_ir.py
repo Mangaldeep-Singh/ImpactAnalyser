@@ -78,6 +78,13 @@ def test_adapter_result_round_trip_and_source_bounds():
         ],
     )
     assert AdapterResult.model_validate_json(model.model_dump_json()) == model
+    with pytest.raises(ValidationError, match="duplicate canonical nodes"):
+        AdapterResult(nodes=model.nodes * 2)
+    with pytest.raises(ValidationError, match="certainty exceeds"):
+        AdapterResult(
+            nodes=model.nodes,
+            edges=[model.edges[0].model_copy(update={"evidence": model.boundaries[0].evidence})],
+        )
     with pytest.raises(ValidationError):
         EvidenceRecord(file="test.py", line=0, rule_id="import")
     with pytest.raises(ValidationError, match="complete source evidence"):

@@ -3,6 +3,7 @@
 import hashlib
 
 from sqlglot import exp
+from sqlglot.errors import OptimizeError
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from impactanalyser.core.identifiers import (
@@ -36,13 +37,17 @@ def analyze_postgres(source: str, file: str) -> AdapterResult:
         owner = out.node(
             f"pg://statement/{body_id}", stmt.key, "sql_statement", line, "postgres.statement"
         )
-        declared = _declaration(out, owner, stmt, line)
-        cte_uses = {
-            id(table)
-            for scope in traverse_scope(stmt)
-            for _, (table, resolved) in scope.selected_sources.items()
-            if isinstance(table, exp.Table) and isinstance(resolved, Scope)
-        }
+        declared, owner = _declaration(out, owner, stmt, line)
+        try:
+            cte_uses = {
+                id(table)
+                for scope in traverse_scope(stmt)
+                for _, (table, resolved) in scope.selected_sources.items()
+                if isinstance(table, exp.Table) and isinstance(resolved, Scope)
+            }
+        except (OptimizeError, RecursionError):
+            out.unknown(line, "postgres.query_scope", "Query sources are ambiguous or unsupported")
+            continue
         for table in stmt.find_all(exp.Table):
             if table is declared or id(table) in cte_uses:
                 continue
@@ -64,9 +69,34 @@ def analyze_postgres(source: str, file: str) -> AdapterResult:
                 "postgres.table_ref",
                 namespace,
             )
+        if isinstance(stmt, exp.Insert) and isinstance(stmt.this, exp.Schema):
+            target = stmt.this.this
+            if isinstance(target, exp.Table):
+                schema, schema_q, name, name_q = relation(target)
+                namespace = (
+                    postgres_object_id(
+                        schema,
+                        name,
+                        quoted=(schema_q, name_q),
+                    ).removesuffix("/table")
+                    if schema
+                    else None
+                )
+                for column in stmt.this.expressions:
+                    name, quoted = identifier(column)
+                    if name:
+                        out.reference(
+                            owner,
+                            postgres_identifier(name, quoted=quoted),
+                            "column",
+                            line_at(column, line),
+                            "postgres.insert_column",
+                            namespace,
+                        )
         for column in stmt.find_all(exp.Column):
             name, quoted = identifier(column.this)
             if name:
+                qualifier, qualifier_q = identifier(column.args.get("table"))
                 out.reference(
                     owner,
                     postgres_identifier(name, quoted=quoted),
@@ -74,6 +104,7 @@ def analyze_postgres(source: str, file: str) -> AdapterResult:
                     line_at(column, line),
                     "postgres.column_ref",
                     namespace=None,
+                    qualifier=postgres_identifier(qualifier, quoted=qualifier_q) or None,
                 )
     return out.result()
 
@@ -83,20 +114,20 @@ def _declaration(
     owner: str,
     stmt: exp.Expression,
     line: int,
-) -> exp.Table | None:
+) -> tuple[exp.Table | None, str]:
     if not isinstance(stmt, (exp.Create, exp.Alter)):
-        return None
+        return None, owner
     kind = str(stmt.args.get("kind", "")).lower()
     target = stmt.this
     table = target.this if isinstance(target, exp.Schema) else target
     if kind not in {"table", "view"} or not isinstance(table, exp.Table):
         out.unknown(line, "postgres.ddl_unsupported", "Unsupported DDL target")
-        return None
+        return None, owner
     schema, schema_q, name, name_q = relation(table)
     at = line_at(table, line)
     if not schema:
         out.unknown(at, "postgres.search_path", "Declaration requires a schema or search path")
-        return None
+        return None, owner
     base = postgres_object_id(schema, name, object_type=kind, quoted=(schema_q, name_q))
     if isinstance(stmt, exp.Create):
         owner = out.node(
@@ -124,4 +155,4 @@ def _declaration(
         )
         if isinstance(stmt, exp.Create):
             out.link(owner, column_id, "contains", line_at(col, line), "postgres.column_decl")
-    return table if isinstance(stmt, exp.Create) else None
+    return (table if isinstance(stmt, exp.Create) else None), owner

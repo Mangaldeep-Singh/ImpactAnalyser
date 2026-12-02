@@ -102,7 +102,15 @@ def _alembic(out: Observations, owner: str, dialect: str) -> None:
         line = (exc.lineno if isinstance(exc, SyntaxError) else None) or 1
         out.unknown(line, "migration.syntax", "Invalid Alembic revision")
         return
-    for node in sorted(ast.walk(tree), key=lambda x: getattr(x, "lineno", 0)):
+    pending: list[tuple[ast.AST, str]] = [(tree, "unknown")]
+    while pending:
+        node, phase = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in {
+            "upgrade",
+            "downgrade",
+        }:
+            phase = node.name
+        pending.extend((child, phase) for child in reversed(list(ast.iter_child_nodes(node))))
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
         if not isinstance(node.func.value, ast.Name) or node.func.value.id != "op":
@@ -111,11 +119,11 @@ def _alembic(out: Observations, owner: str, dialect: str) -> None:
         first = node.args[0] if node.args else None
         if name == "execute":
             if sql := _literal(first):
-                _sql(out, owner, sql, node.lineno, dialect, anchor=True)
+                _sql(out, owner, sql, node.lineno, dialect, anchor=True, phase=phase)
             else:
                 out.unknown(node.lineno, "migration.dynamic_sql", "Alembic execute is not literal")
         elif name in _ALEMBIC:
-            details: dict[str, object] = {}
+            details: dict[str, object] = {"phase": phase}
             second = node.args[1] if len(node.args) > 1 else None
             if name == "add_column" and isinstance(second, ast.Call) and second.args:
                 details["column"] = _literal(second.args[0])
@@ -232,6 +240,7 @@ def _sql(
     dialect: str,
     *,
     anchor: bool = False,
+    phase: str = "forward",
 ) -> None:
     for line, _, stmt in sql_statements(source, dialect):
         at = offset if anchor else offset + line - 1
@@ -242,6 +251,8 @@ def _sql(
                 if isinstance(stmt, exp.Alter):
                     for action in stmt.args.get("actions", []):
                         name = _SQL_ACTIONS.get(type(action))
+                        if isinstance(action, exp.Drop) and action.args.get("kind") != "COLUMN":
+                            name = None
                         action_line = at if anchor else line_at(action, at)
                         if name:
                             if kind == "view" and name == "rename_table":
@@ -253,6 +264,7 @@ def _sql(
                                 target.sql(dialect=dialect),
                                 action_line,
                                 change_sql=action.sql(dialect=dialect),
+                                phase=phase,
                             )
                         else:
                             out.unknown(
@@ -264,7 +276,14 @@ def _sql(
                     action = stmt.key
                     if action == "create" and stmt.args.get("replace"):
                         action = "replace"
-                    _record(out, owner, f"{action}_{kind}", target.sql(dialect=dialect), at)
+                    _record(
+                        out,
+                        owner,
+                        f"{action}_{kind}",
+                        target.sql(dialect=dialect),
+                        at,
+                        phase=phase,
+                    )
                 continue
         out.unknown(at, "migration.sql_unsupported", "SQL is malformed or outside supported DDL")
     if re.search(r"^\s*--\s*rollback\b", source, re.M | re.I):

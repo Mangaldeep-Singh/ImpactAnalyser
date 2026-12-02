@@ -80,3 +80,39 @@ def test_openapi_json_external_reference_is_not_expanded():
     result = analyze_openapi(spec, "spec.json")
     assert [node.id for node in result.nodes] == ["api://GET:/x"]
     assert result.boundaries[0].evidence[0].rule_id == "openapi.ref_external"
+
+
+def test_review_python_nested_scope_and_orm():
+    source = """class A:
+    class Row:
+        __tablename__ = "a"
+        def load(self):
+            import requests
+class B:
+    class Row:
+        __tablename__ = "b"
+"""
+    result = analyze_python(source, Path("models.py"))
+    ids = {n.id for n in result.nodes if n.node_type == "orm_table"}
+    assert ids == {"py://models:A.Row.%3Ctable%3E", "py://models:B.Row.%3Ctable%3E"}
+    assert next(ref for ref in result.references if ref.symbol == "requests").source_id == (
+        "py://models:A.Row.load"
+    )
+
+
+def test_review_openapi_operation_key_and_ref_kind():
+    result = analyze_openapi(
+        "openapi: 3.0.0\npaths:\n  /x:\n    get:\n"
+        "      responses: {'400': {$ref: '#/components/responses/Error'}}\n",
+        "spec.yaml",
+    )
+    assert result.nodes[0].source_line == 4
+    assert not result.references and result.boundaries
+    assert analyze_openapi('{openapi: "3.0.0", paths: {}}', "bad.json").boundaries
+
+
+def test_python_http_url_keeps_path_and_host_hint():
+    result = analyze_python('httpx.get("https://orders.invalid/bills?page=2")', Path("client.py"))
+    (reference,) = result.references
+    assert reference.symbol == "api://GET:/bills"
+    assert reference.qualifier == "orders.invalid"

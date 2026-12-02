@@ -1,5 +1,6 @@
 """Extract OpenAPI 3 operation and schema observations without fetching references."""
 
+import json
 import re
 from urllib.parse import quote
 
@@ -15,13 +16,16 @@ _METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 def analyze_openapi(source: str, file: str) -> AdapterResult:
     out = Observations("openapi", file, source)
     try:
+        if file.lower().endswith(".json"):
+            json.loads(source)
         doc = yaml.compose(source, Loader=yaml.SafeLoader)
-    except (yaml.YAMLError, RecursionError) as exc:
-        out.unknown(
-            getattr(getattr(exc, "problem_mark", None), "line", 0) + 1,
-            "openapi.syntax",
-            "Invalid YAML or JSON",
+    except (yaml.YAMLError, RecursionError, ValueError) as exc:
+        line = (
+            exc.lineno
+            if isinstance(exc, json.JSONDecodeError)
+            else getattr(getattr(exc, "problem_mark", None), "line", 0) + 1
         )
+        out.unknown(line, "openapi.syntax", "Invalid YAML or JSON")
         return out.result()
     if not isinstance(doc, yaml.MappingNode):
         out.unknown(1, "openapi.document", "Expected an OpenAPI mapping")
@@ -39,8 +43,15 @@ def analyze_openapi(source: str, file: str) -> AdapterResult:
     if paths is None and not components and "webhooks" not in properties:
         out.unknown(1, "openapi.paths", "Missing paths, components or webhooks")
     for path, item in _items(paths).items():
-        for verb, operation in _items(item).items():
-            line = operation.start_mark.line + 1
+        if not path.startswith("/") or not isinstance(item, yaml.MappingNode):
+            out.unknown(item.start_mark.line + 1, "openapi.path_item", "Invalid path item")
+            continue
+        for key, operation in item.value:
+            if not isinstance(key, yaml.ScalarNode):
+                out.unknown(key.start_mark.line + 1, "openapi.operation_key", "Invalid path key")
+                continue
+            verb = key.value
+            line = key.start_mark.line + 1
             if verb not in _METHODS:
                 if verb == "$ref":
                     out.unknown(line, "openapi.path_ref", "Path references are not expanded")
@@ -105,7 +116,9 @@ def _references(
         for key, value in _items(current).items():
             if key == "$ref":
                 line = value.start_mark.line + 1
-                if isinstance(value, yaml.ScalarNode) and value.value.startswith("#/components/"):
+                if isinstance(value, yaml.ScalarNode) and value.value.startswith(
+                    "#/components/schemas/"
+                ):
                     out.reference(owner, value.value, "api_schema", line, "openapi.ref")
                 else:
                     out.unknown(line, "openapi.ref_external", "External or unsupported reference")
