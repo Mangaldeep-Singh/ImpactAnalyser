@@ -17,12 +17,38 @@ def postgres_identifier(value: str, *, quoted: bool = False) -> str:
     return value if quoted else value.lower()
 
 
-def oracle_object_id(schema: str, object_name: str, *, object_type: str = "table") -> str:
-    return f"oracle://{_segment(oracle_identifier(schema))}/{_segment(oracle_identifier(object_name))}/{_segment(object_type)}"
+def _database_id(
+    dialect: str,
+    schema: str,
+    name: str,
+    tail: str,
+    quoted: tuple[bool, bool],
+) -> str:
+    fold = postgres_identifier if dialect == "pg" else oracle_identifier
+    return (
+        f"{dialect}://{_segment(fold(schema, quoted=quoted[0]))}/"
+        f"{_segment(fold(name, quoted=quoted[1]))}/{tail}"
+    )
 
 
-def postgres_object_id(schema: str, object_name: str, *, object_type: str = "table") -> str:
-    return f"pg://{_segment(postgres_identifier(schema))}/{_segment(postgres_identifier(object_name))}/{_segment(object_type)}"
+def oracle_object_id(
+    schema: str,
+    object_name: str,
+    *,
+    object_type: str = "table",
+    quoted: tuple[bool, bool] = (False, False),
+) -> str:
+    return _database_id("oracle", schema, object_name, _segment(object_type), quoted)
+
+
+def postgres_object_id(
+    schema: str,
+    object_name: str,
+    *,
+    object_type: str = "table",
+    quoted: tuple[bool, bool] = (False, False),
+) -> str:
+    return _database_id("pg", schema, object_name, _segment(object_type), quoted)
 
 
 def python_symbol_id(module: str, qualified_name: str) -> str:
@@ -33,15 +59,23 @@ def api_operation_id(method: str, path: str) -> str:
     return f"api://{_segment(method.upper())}:{path}"
 
 
-def oracle_column_id(schema: str, table: str, column: str) -> str:
-    return (
-        f"oracle://{_segment(oracle_identifier(schema))}/"
-        f"{_segment(oracle_identifier(table))}/column/{_segment(oracle_identifier(column))}"
-    )
+def oracle_column_id(
+    schema: str,
+    table: str,
+    column: str,
+    *,
+    quoted: tuple[bool, bool, bool] = (False, False, False),
+) -> str:
+    name = _segment(oracle_identifier(column, quoted=quoted[2]))
+    return _database_id("oracle", schema, table, f"column/{name}", (quoted[0], quoted[1]))
 
 
-def postgres_column_id(schema: str, table: str, column: str) -> str:
-    return (
-        f"pg://{_segment(postgres_identifier(schema))}/"
-        f"{_segment(postgres_identifier(table))}/column/{_segment(postgres_identifier(column))}"
-    )
+def postgres_column_id(
+    schema: str,
+    table: str,
+    column: str,
+    *,
+    quoted: tuple[bool, bool, bool] = (False, False, False),
+) -> str:
+    name = _segment(postgres_identifier(column, quoted=quoted[2]))
+    return _database_id("pg", schema, table, f"column/{name}", (quoted[0], quoted[1]))

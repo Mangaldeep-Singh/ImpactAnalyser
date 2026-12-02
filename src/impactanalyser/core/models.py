@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Certainty(StrEnum):
@@ -17,10 +17,12 @@ class EvidenceRecord(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    file: str
+    file: str = Field(min_length=1)
     line: int | None = Field(default=None, ge=1)
     snippet: str | None = None
-    rule_id: str
+    rule_id: str = Field(min_length=1)
+    adapter: str | None = Field(default=None, min_length=1)
+    certainty: Certainty | None = None
 
 
 class DependencyNode(BaseModel):
@@ -34,6 +36,7 @@ class DependencyNode(BaseModel):
     source_file: str
     source_line: int | None = Field(default=None, ge=1)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    evidence: list[EvidenceRecord] = Field(default_factory=list)
 
 
 class SymbolReference(BaseModel):
@@ -59,6 +62,53 @@ class DependencyEdge(BaseModel):
     certainty: Certainty
     confidence: float = Field(ge=0.0, le=1.0)
     evidence: list[EvidenceRecord] = Field(min_length=1)
+
+
+class UnknownBoundary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1)
+    certainty: Literal[Certainty.UNKNOWN] = Certainty.UNKNOWN
+    evidence: list[EvidenceRecord] = Field(min_length=1)
+
+
+class AdapterResult(BaseModel):
+    """Versioned source IR. Standalone legacy records retain their original defaults."""
+
+    model_config = ConfigDict(extra="forbid")
+    schema_version: Literal["1.0"] = "1.0"
+    nodes: list[DependencyNode] = Field(default_factory=list)
+    edges: list[DependencyEdge] = Field(default_factory=list)
+    references: list[SymbolReference] = Field(default_factory=list)
+    boundaries: list[UnknownBoundary] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_evidence(self) -> "AdapterResult":
+        records: list[DependencyNode | DependencyEdge | SymbolReference | UnknownBoundary] = [
+            *self.nodes,
+            *self.edges,
+            *self.references,
+            *self.boundaries,
+        ]
+        for record in records:
+            if not record.evidence or any(
+                item.line is None
+                or item.snippet is None
+                or item.adapter is None
+                or item.certainty is None
+                for item in record.evidence
+            ):
+                raise ValueError("Adapter records require complete source evidence")
+            if isinstance(record, UnknownBoundary) and any(
+                item.certainty != Certainty.UNKNOWN for item in record.evidence
+            ):
+                raise ValueError("Unknown boundaries require unknown evidence certainty")
+        local = {node.id for node in self.nodes}
+        if any(edge.source_id not in local or edge.target_id not in local for edge in self.edges):
+            raise ValueError("Adapter edges must connect local nodes")
+        if any(ref.source_id not in local for ref in self.references):
+            raise ValueError("Adapter references require a local source")
+        return self
 
 
 class AnalysisFinding(BaseModel):
