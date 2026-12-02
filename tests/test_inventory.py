@@ -71,7 +71,9 @@ def test_junction_loop(tmp_path):
     # Use fixed relative arguments; the temporary path is supplied only as cwd.
     creation = subprocess.run(
         ["cmd.exe", "/d", "/c", "mklink", "/J", "loop", "."],
-        cwd=tmp_path, capture_output=True, text=True,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
     )
     if creation.returncode and "access is denied" in creation.stderr.lower():
         pytest.skip(creation.stderr.strip())
@@ -102,3 +104,29 @@ def test_invalid_roots(tmp_path):
         assert CliRunner().invoke(app, ["scan", str(path)]).exit_code == 1
         path.touch()
     assert CliRunner().invoke(app, ["scan", str(tmp_path), "--format", "xml"]).exit_code == 2
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "expected"),
+    [
+        ("flyway/V1__first.sql", "", "flyway"),
+        ("flyway/sql/V1_2__update.sql", "", "flyway"),
+        ("flyway/sql/R__view.sql", "", "flyway"),
+        ("apps/api/flyway/sql/U2__undo.sql", "", "flyway"),
+        ("flyway/sql/helper.sql", "", None),
+        ("liquibase/schema.xml", "", "liquibase"),
+        ("config/changelog-main.yaml", "", "liquibase"),
+        ("config/changelog-extra.yml", "", "liquibase"),
+        ("config/changelog.xml", "", "liquibase"),
+        ("db/patch.sql", "\ufeff\n--liquibase formatted sql\n", "liquibase"),
+        ("db/patch.sql", "SELECT '--liquibase formatted sql';", None),
+    ],
+)
+def test_migration_conventions(tmp_path, path, body, expected):
+    fixture = tmp_path / path
+    fixture.parent.mkdir(parents=True)
+    fixture.write_text(body, encoding="utf-8")
+    report = scan_repository(tmp_path)
+    (item,) = report.files
+    assert not report.parse_failures
+    assert item.migration == expected

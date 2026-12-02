@@ -24,6 +24,8 @@ def test_scanner_extracts_functions_and_classes(tmp_path: Path) -> None:
         ("repo.py", "repo"),
         ("pkg/__init__.py", "pkg"),
         ("src/pkg/__init__.py", "pkg"),
+        ("apps/merchant-api/src/merchant_api/db/models.py", "merchant_api.db.models"),
+        ("apps/reconciliation-worker/recon_worker/cli.py", "recon_worker.cli"),
     ],
 )
 def test_canonical_definitions(tmp_path, filename, module):
@@ -39,3 +41,14 @@ def test_canonical_definitions(tmp_path, filename, module):
             (f"py://{module}:{qualname}", filename, line + shift)
             for line, qualname in enumerate(("Outer", "Outer.Inner", "Outer.Inner.read"), 1)
         ]
+
+
+def test_nested_flat_package_uses_init_markers(tmp_path):
+    package = tmp_path / "apps" / "service" / "myapp"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    path = package / "cli.py"
+    path.write_text("def main(): pass\n", encoding="utf-8")
+    (node,) = scan_python_file(path, tmp_path)
+    assert node.id == "py://myapp.cli:main"
+    assert node.source_file == "apps/service/myapp/cli.py"

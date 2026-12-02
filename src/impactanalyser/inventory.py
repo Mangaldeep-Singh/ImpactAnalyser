@@ -1,6 +1,7 @@
 """Local, deterministic inventory of a stationary checkout."""
 
 import json
+import re
 import stat
 from pathlib import Path
 
@@ -40,15 +41,30 @@ TYPES = {
 }
 
 
-def migration(path: Path) -> str | None:
-    dirs = path.parts[:-1]
+def migration(path: Path, source: str = "") -> str | None:
+    dirs = tuple(part.lower() for part in path.parts[:-1])
     pairs = set(zip(dirs, dirs[1:], strict=False))
+    filename = path.name.lower()
+    suffix = path.suffix.lower()
+    changelog_type = suffix in {".yaml", ".yml", ".xml"}
     if ("alembic", "versions") in pairs:
         return "alembic"
+    if (
+        filename.startswith("db.changelog.")
+        or (changelog_type and filename.startswith("changelog"))
+        or ("liquibase" in dirs and (changelog_type or suffix in {".json", ".sql"}))
+        or (
+            suffix == ".sql"
+            and re.match(
+                r"\s*--\s*liquibase\s+formatted\s+sql\b", source.lstrip("\ufeff"), re.IGNORECASE
+            )
+        )
+    ):
+        return "liquibase"
     if ("db", "migration") in pairs or "migrations" in dirs:
         return "flyway"
-    if path.name.lower().startswith("db.changelog."):
-        return "liquibase"
+    if "flyway" in dirs and re.fullmatch(r"(?:[vu]\d[\d._]*|r)__.+\.sql", filename):
+        return "flyway"
     return None
 
 
@@ -99,7 +115,9 @@ def scan_repository(
             source = data.decode("utf-8")
             stage = kind
             if kind == "python":
-                item.symbols = definitions(source, relative)
+                item.symbols = definitions(source, relative, root)
+            elif kind == "sql":
+                item.migration = migration(relative, source)
             elif kind in {"json", "yaml"}:
                 doc = json.loads(source) if kind == "json" else yaml.safe_load(source)
                 if isinstance(doc, dict) and (
