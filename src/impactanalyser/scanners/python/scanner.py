@@ -8,7 +8,7 @@ from impactanalyser.core.identifiers import python_symbol_id
 from impactanalyser.core.models import DependencyNode
 
 
-def _module_name(relative: Path, root: Path | None) -> str:
+def module_name(relative: Path, root: Path | None) -> str:
     parts = relative.with_suffix("").parts
     start = 0
     for index, name in enumerate(parts[:-1]):
@@ -35,7 +35,7 @@ def _module_name(relative: Path, root: Path | None) -> str:
 
 
 def definitions(source: str, relative: Path, root: Path | None = None) -> list[DependencyNode]:
-    module = _module_name(relative, root)
+    module = module_name(relative, root)
     result = []
     pending: list[tuple[ast.AST, str]] = [(ast.parse(source), "")]
     while pending:
