@@ -1,6 +1,6 @@
 # Stage 8 — Git history and change intelligence
 
-Design proposal, 2026-11-30. The published baseline supplies inventory, shared models and a linker. The following modules, commands and index are proposed. Stage 7 received MVP acceptance on 2026-12-01 with the native symlink test deferred.
+Design proposal, 2026-11-30. The local Stage 8 branch implements revision resolution, commit metadata, file diffs, optional blame, the history CLI and a checkpointed SQLite file-history/report store. Source-backed symbol queries, dependency events and the integrated impact report remain pending. Stage 7 received MVP acceptance on 2026-12-01 with the native symlink test deferred.
 
 ## Boundary and interfaces
 

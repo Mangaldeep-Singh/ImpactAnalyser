@@ -35,3 +35,11 @@ Local main fast-forwarded to a2b8450. On the feature branch, 5e1b985 fixed inven
 Owner approved the [Day-30 scope and contracts](day-30-mvp.md) after independent review and reconciliation of the history comparison response. Updated the architecture, feasibility study, history design and roadmap. Six small-input probes recorded actual parser behavior and warm timings. The breaking-change trace is a design walkthrough. In-memory SQLite checks verified schema v1, duplicate ID rejection, JSON round-trip and expiry; the documented HTTP response matches the stored example. No running API or integrated impact engine was tested.
 
 Stage 3 defers Git-history availability and graph-scale measurements to the respective engines. Stage 7 accepts the previously verified wheel scan and Windows junction; native symlink coverage remains deferred to a capable runner (WinError 1314). ADR-006 remains proposed. Next recommended slice: local Stage 8 revision resolution on a synthetic two-commit repository.
+
+## 2026-12-02 — ClearLedger inventory and Stage 8 local implementation
+
+The inventory fix in 6fe0767 recognizes nested Python application layouts and additional Flyway and Liquibase conventions. Commits 006c9e2 and 21c2ca2 add the read-only Git reader, CLI and incremental SQLite store. Independent review led to stricter executable selection and index path isolation, safer blame parsing, explicit shallow boundaries and stronger report validation.
+
+The product scope includes Stages 1–20. The Day-30 document is the first end-to-end acceptance milestone. Stage 8 remains in progress because the runtime cannot yet derive source-backed symbol queries or dependency events. ADR-006 remains proposed. Next acceptance work includes scoped symbol linking across applications and cold/warm index benchmarking.
+
+Post-review verification on Windows returned `41 passed, 1 skipped in 32.12s` for pytest, `All checks passed!` for Ruff, and `Success: no issues found in 17 source files` for mypy. The skip was native symlink creation (WinError 1314). Windows junctions, linked-worktree index isolation and shallow deepening at an unchanged tip passed.

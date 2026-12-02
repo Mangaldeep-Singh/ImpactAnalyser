@@ -4,6 +4,8 @@ Status describes the inspected checkout, including uncommitted work. NOT_STARTED
 
 Priority P0 gates the core analysis or release, P1 extends the product, P2 governs longer-term operation. Dependencies below are acceptance gates. Early scaffolding can exist before a gate closes.
 
+The project scope includes all stages through Stage 20. The [Day-30 demo](day-30-mvp.md) is the first end-to-end acceptance milestone. Stages 13–15 remain part of the product roadmap.
+
 | Stage and objective | Scope and concrete tasks | Depends on | Priority | Deliverable | Acceptance and required tests | Status and evidence |
 |---|---|---|---|---|---|---|
 | 1. Repository initialization and audit | Inventory tracked files, verify baseline and remote ownership, reconcile branch policy | — | P0 | Baseline audit | Inspect history, ignore probes, approved remote and stable branch | COMPLETED — baseline a8e104b verified at origin/main; default HEAD matches |
@@ -13,7 +15,7 @@ Priority P0 gates the core analysis or release, P1 extends the product, P2 gover
 | 5. Database and data model design | Define analysis identity, SQLite retention, schema evolution and offline storage | 4 | P0 | Logical model and storage decision | Review round-trip, expiry and upgrade fixtures | COMPLETED — MVP: report schema, expiry and version refusal accepted as design; larger index ADR remains proposed |
 | 6. API, CLI and module interface design | Version reports; specify command errors and API request/response boundaries | 5 | P0 | Interface specifications | Validate schema and error examples for each public interface | COMPLETED — MVP: CLI/storage/HTTP response and error contracts accepted as design; runtime pending |
 | 7. Repository inventory engine | Walk checkout, route artifacts, normalize paths and report failures | 6 | P0 | Validated inventory CLI | Meet inventory brief including repeated scans, link handling and clean install | COMPLETED — MVP: wheel and junction verified; native symlink test deferred (WinError 1314) |
-| 8. Git intelligence engine | Read local revisions, handle renames and shallow history; attach provenance | 7 | P0 | Revision change set | Synthetic branches, merge and missing-base fixtures produce explicit outcomes | IN_PROGRESS — [design proposal](git-history-engine.md); runtime pending |
+| 8. Git intelligence engine | Read local revisions, handle renames and shallow history; attach provenance | 7 | P0 | Revision change set | Synthetic branches, merge and missing-base fixtures produce explicit outcomes | IN_PROGRESS — local reader, CLI and index implemented; source-backed symbol linking and dependency events pending |
 | 9. Canonical intermediate representation | Normalize qualified identities, evidence and certainty; reconcile scanner IDs | 6, 7 | P0 | Versioned IR contracts | Round-trip data; distinguish quoted names and validate evidence bounds | IN_PROGRESS — Python producers share qualified, line-stable IDs; broader IR acceptance pending |
 | 10. Language and database adapters | Map Python, API and dialect artifacts to definitions and unresolved references | 7, 9 | P0 | Isolated adapters and coverage matrix | Positive, malformed and unsupported fixtures per claimed rule | IN_PROGRESS — AST and SQL helper |
 | 11. Symbol resolution and cross-adapter linking | Resolve by namespace and type; retain ambiguous candidates | 9, 10 | P0 | Deterministic link results | Case collisions, missing evidence and permutations preserve correct outcomes | IN_PROGRESS — standalone resolver |

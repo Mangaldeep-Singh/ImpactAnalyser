@@ -4,6 +4,8 @@ Date: 2026-11-30
 
 Status: Proposed
 
+The local implementation indexes commits and parent-relative file diffs with ref checkpoints and stores expiring comparison reports. The broader proposal remains open pending source-backed dependency indexing and release-level retention and performance verification.
+
 ## Context and problem
 
 Repeated history queries can revisit the same immutable commits and blobs. A ref name can move, a shallow repository can gain parents, and adapter upgrades can change extracted evidence. How should subsequent runs reuse work without presenting stale findings?

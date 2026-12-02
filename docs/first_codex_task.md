@@ -16,6 +16,8 @@ Classify at minimum:
 
 Parsing SQL and PL/SQL is not required in this slice; classification is required so downstream adapter routing remains stable.
 
+Inventory also recognizes Flyway migration filenames under `flyway/` and Liquibase paths, changelog names and formatted-SQL headers. These are classification hints. They do not validate changelog structure or migration execution. Python uses static package and source-root conventions. Different subprojects can yield the same import-qualified ID, so inventory preserves each occurrence's repository-relative path for scoped linking.
+
 ## Determinism and filesystem safety
 1. Sort all emitted repository-relative paths lexicographically using POSIX `/` separators.
 2. Apply deterministic exclusions for `.git`, `.venv`, `venv`, `__pycache__`, `node_modules`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, `dist`, and `build`; support explicit user exclusions.
