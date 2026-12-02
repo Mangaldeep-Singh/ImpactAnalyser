@@ -2,16 +2,17 @@
 
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 from threading import Thread
+from typing import BinaryIO
 
 from impactanalyser.history.models import BlameLine, Comparison, FileDelta, Revision
 
 _OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _SELECTOR = re.compile(r"[A-Za-z0-9_./~^@{}+\-]{1,512}")
 _MAX_OUTPUT = 16 * 1024 * 1024
+_GIT_NAME = "git.exe" if os.name == "nt" else "git"
 
 
 class HistoryError(ValueError):
@@ -21,15 +22,25 @@ class HistoryError(ValueError):
 class GitReader:
     def __init__(self, path: Path) -> None:
         self.root = path.resolve()
-        try:
-            executable = shutil.which("git", path=os.defpath if os.name != "nt" else None)
-        except OSError as exc:
-            raise HistoryError("Git executable unavailable") from exc
-        if not executable or not Path(executable).is_absolute():
+        directories = map(Path, os.get_exec_path())
+        executable = next(
+            (
+                p / _GIT_NAME
+                for p in directories
+                if p.is_absolute()
+                and not p.resolve().is_relative_to(self.root)
+                and (p / _GIT_NAME).is_file()
+                and os.access(p / _GIT_NAME, os.X_OK)
+            ),
+            None,
+        )
+        if executable is None:
             raise HistoryError("Git executable unavailable")
-        self.executable = executable
+        self.executable = str(executable.resolve())
         self.root = Path(self._git("rev-parse", "--show-toplevel").decode().rstrip("\r\n"))
         self.git_dir = Path(self._git("rev-parse", "--absolute-git-dir").decode().rstrip("\r\n"))
+        if Path(self.executable).is_relative_to(self.root.resolve()):
+            raise HistoryError("Git executable must be outside the scanned checkout")
 
     def _git(self, *args: str, accepted: tuple[int, ...] = (0,)) -> bytes:
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
@@ -64,28 +75,34 @@ class GitReader:
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=subprocess.PIPE,
             ) as proc:
                 result = bytearray()
 
-                def drain() -> None:
-                    assert proc.stdout is not None
-                    result.extend(proc.stdout.read(_MAX_OUTPUT + 1))
-                    if len(result) > _MAX_OUTPUT:
+                def drain(stream: BinaryIO, output: bytearray, limit: int) -> None:
+                    output.extend(stream.read(limit + 1))
+                    if len(output) > limit:
                         proc.kill()
 
-                reader = Thread(target=drain)
-                reader.start()
+                assert proc.stdout is not None and proc.stderr is not None
+                diagnostics = bytearray()
+                threads = (
+                    Thread(target=drain, args=(proc.stdout, result, _MAX_OUTPUT)),
+                    Thread(target=drain, args=(proc.stderr, diagnostics, 65536)),
+                )
+                for reader in threads:
+                    reader.start()
                 try:
                     status = proc.wait(timeout=30)
                 except subprocess.TimeoutExpired as exc:
                     proc.kill()
                     raise HistoryError(f"Git {args[0]} timed out") from exc
                 finally:
-                    reader.join()
+                    for reader in threads:
+                        reader.join()
         except OSError as exc:
             raise HistoryError(f"Cannot run Git {args[0]}") from exc
-        if len(result) > _MAX_OUTPUT:
+        if len(result) > _MAX_OUTPUT or len(diagnostics) > 65536:
             raise HistoryError(f"Git {args[0]} output limit exceeded")
         if status not in accepted:
             raise HistoryError(f"Git {args[0]} could not complete (exit {status})")
