@@ -1,0 +1,7 @@
+openapi: 3.1.0
+paths:
+  /customers:
+    get:
+      responses:
+        '200':
+          description: Customer results

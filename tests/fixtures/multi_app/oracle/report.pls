@@ -1,0 +1,3 @@
+BEGIN
+    EXECUTE IMMEDIATE sql_text;
+END;
