@@ -6,8 +6,10 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from impactanalyser.history.git_reader import GitReader, HistoryError
-from impactanalyser.history.models import FileDelta
+from impactanalyser.history.models import CompareReport, FileDelta
 
 _VERSION = 1
 _FINGERPRINT = "raw-diff-v1-all-parents"
@@ -34,14 +36,37 @@ def repository_id(reader: GitReader) -> str:
     return hashlib.sha256(str(reader.git_dir.resolve()).encode()).hexdigest()
 
 
+def _validate_payload(report_id: str, payload: str) -> CompareReport:
+    try:
+        document = json.loads(payload)
+    except ValueError as exc:
+        raise HistoryError("Invalid history report JSON") from exc
+    if not isinstance(document, dict) or document.get("schema_version") != "1.0":
+        raise HistoryError("Unsupported report version")
+    if document.get("report_id") != report_id:
+        raise HistoryError("Mismatched report ID")
+    try:
+        report = CompareReport.model_validate(document)
+    except ValidationError as exc:
+        raise HistoryError("Invalid history report envelope") from exc
+    if str(report.report_id) != report_id:
+        raise HistoryError("Invalid history report ID")
+    return report
+
+
 class HistoryIndex:
     def __init__(self, path: Path, reader: GitReader) -> None:
         self.path = path.resolve()
         self.reader = reader
-        if any(self.path.is_relative_to(p.resolve()) for p in (reader.root, reader.git_dir)):
+        roots = (reader.root, reader.git_dir, reader.common_dir)
+        if any(self.path.is_relative_to(p.resolve()) for p in roots):
             raise HistoryError("History database must be outside the scanned repository")
 
     def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            target = self.path.with_name(self.path.name + suffix)
+            if target.is_symlink() or (target.exists() and target.stat().st_nlink > 1):
+                raise HistoryError("History database and sidecars must not be filesystem aliases")
         uri = self.path.as_uri() + ("?mode=ro" if read_only else "?mode=rwc")
         db = sqlite3.connect(uri, uri=True)
         try:
@@ -70,20 +95,20 @@ class HistoryIndex:
     def refresh(self, ref: str) -> tuple[str, int, bool]:
         """Advance a full checkpoint or rebuild the selected ref atomically."""
         tip = self.reader.resolve(ref)
-        shallow = self.reader.shallow
+        boundaries = self.reader.shallow_boundaries()
         with closing(self._connect()) as db, db:
             previous = db.execute(
                 "SELECT tip, fingerprint, complete FROM checkpoints WHERE ref=?", (ref,)
             ).fetchone()
             since = None
-            if previous and previous[1:] == (_FINGERPRINT, 1) and not shallow:
+            if previous and previous[1:] == (_FINGERPRINT, 1) and not boundaries:
                 try:
                     if self.reader.compare(previous[0], tip).merge_base_sha == previous[0]:
                         since = previous[0]
                 except HistoryError:
                     pass  # Missing or divergent checkpoint: rebuild from the requested tip.
             commits = self.reader.reachable(tip, since)
-            available = set(commits) if shallow else None
+            complete = not boundaries.intersection(commits)
             db.execute(
                 """INSERT INTO checkpoints VALUES (?,?,?,0) ON CONFLICT(ref) DO UPDATE SET
                 tip=excluded.tip, fingerprint=excluded.fingerprint, complete=0""",
@@ -98,7 +123,7 @@ class HistoryIndex:
                 )
                 db.execute("INSERT OR IGNORE INTO reachability VALUES (?,?)", (ref, sha))
                 for parent in rev.parents or (None,):
-                    if parent is not None and available is not None and parent not in available:
+                    if parent is not None and sha in boundaries:
                         continue
                     diffs = self.reader.diff(sha, parent)
                     db.executemany(
@@ -108,8 +133,8 @@ class HistoryIndex:
                             for n, d in enumerate(diffs)
                         ),
                     )
-            db.execute("UPDATE checkpoints SET complete=? WHERE ref=?", (not shallow, ref))
-        return tip, len(commits), not shallow
+            db.execute("UPDATE checkpoints SET complete=? WHERE ref=?", (complete, ref))
+        return tip, len(commits), complete
 
     def changes(self, ref: str, *, expected_tip: str | None = None) -> list[FileDelta]:
         with closing(self._connect(read_only=True)) as db:
@@ -124,13 +149,9 @@ class HistoryIndex:
             return [FileDelta.model_validate_json(row[0]) for row in rows]
 
     def save_report(self, report_id: str, payload: str, expires_at: int) -> None:
-        document = json.loads(payload)
-        if (
-            not isinstance(document, dict)
-            or document.get("schema_version") != "1.0"
-            or document.get("report_id") != report_id
-        ):
-            raise HistoryError("Unsupported report version or mismatched report ID")
+        report = _validate_payload(report_id, payload)
+        if report.repository_id != repository_id(self.reader):
+            raise HistoryError("History report belongs to a different repository")
         with closing(self._connect()) as db, db:
             db.execute("INSERT INTO reports VALUES (?,?,?)", (report_id, expires_at, payload))
 
@@ -141,6 +162,6 @@ class HistoryIndex:
             ).fetchone()
         if row is None:
             return None
-        if json.loads(row[0]).get("schema_version") != "1.0":
-            raise HistoryError("Unsupported report version")
-        return str(row[0])
+        payload = str(row[0])
+        _validate_payload(report_id, payload)
+        return payload

@@ -52,3 +52,14 @@ def test_nested_flat_package_uses_init_markers(tmp_path):
     (node,) = scan_python_file(path, tmp_path)
     assert node.id == "py://myapp.cli:main"
     assert node.source_file == "apps/service/myapp/cli.py"
+
+
+def test_repeated_import_names_keep_separate_source_occurrences(tmp_path):
+    paths = ("apps/a/src/app/jobs.py", "apps/b/src/app/jobs.py")
+    for relative in paths:
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True)
+        path.write_text("def task(): pass\n", encoding="utf-8")
+    nodes = [node for item in scan_repository(tmp_path).files for node in item.symbols]
+    assert [node.source_file for node in nodes] == list(paths)
+    assert {node.id for node in nodes} == {"py://app.jobs:task"}

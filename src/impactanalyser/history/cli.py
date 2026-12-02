@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.index import HistoryIndex, repository_id
-from impactanalyser.history.models import BlameLine, FileDelta, Revision
+from impactanalyser.history.models import BlameLine, Diagnostic, FileDelta, Revision
 
 app = typer.Typer(no_args_is_help=True, help="Inspect local Git history.")
 
@@ -32,7 +32,7 @@ class Report(BaseModel):
     schema_version: str = "1.0"
     evidence_kind: str = "history"
     coverage: str = "complete"
-    diagnostics: list[str]
+    diagnostics: list[Diagnostic]
     files: list[FileDelta]
     head_sha: str
     revision: Revision | None = None
@@ -78,7 +78,7 @@ def _emit(report: Report, format: Format) -> None:
     for line in report.blame or []:
         typer.echo(f"{line.line}: {line.sha} {line.origin_path}:{line.origin_line}")
     for diagnostic in report.diagnostics:
-        typer.echo(diagnostic)
+        typer.echo(f"{diagnostic.rule_id}: {diagnostic.reason}")
 
 
 @app.command()
@@ -102,7 +102,12 @@ def compare(
             repository_id=repository_id(reader),
             findings=(),
             coverage="partial",
-            diagnostics=["source_impact_not_analyzed"],
+            diagnostics=[
+                Diagnostic(
+                    rule_id="source_impact_not_analyzed",
+                    reason="Source impact analysis is unavailable for this history comparison.",
+                )
+            ],
         )
         if index is not None:
             assert report.report_id is not None
@@ -129,14 +134,31 @@ def commit(
         comparisons = revision.parents or (None,)
         files = []
         diagnostics = []
+        boundary = revision.sha in reader.shallow_boundaries()
         for parent in comparisons[:1] if parents == Parents.first else comparisons:
-            try:
+            if boundary and parent is not None:
+                diagnostics.append(
+                    Diagnostic(
+                        rule_id="unavailable_parent",
+                        reason=f"Parent {parent} could not be examined.",
+                        revision="head",
+                    )
+                )
+            else:
                 files.extend(reader.diff(revision.sha, parent))
+        attribution = None
+        if blame is not None:
+            try:
+                attribution = reader.blame(revision.sha, blame)
             except HistoryError:
-                if not reader.shallow:
-                    raise
-                diagnostics.append(f"unavailable_parent:{parent}")
-        attribution = reader.blame(revision.sha, blame) if blame is not None else None
+                diagnostics.append(
+                    Diagnostic(
+                        rule_id="blame_unavailable",
+                        reason="Requested blame is unavailable.",
+                        revision="head",
+                        file=blame,
+                    )
+                )
         _emit(
             Report(
                 head_sha=revision.sha,
@@ -174,15 +196,14 @@ def query(
             files = store.changes(ref, expected_tip=tip)
         else:
             tip = reader.resolve(ref)
-            complete = not reader.shallow
+            commits = reader.reachable(tip)
+            boundaries = reader.shallow_boundaries().intersection(commits)
+            complete = not boundaries
             files = []
-            for sha in reader.reachable(tip):
+            for sha in commits:
                 for parent in reader.revision(sha).parents or (None,):
-                    try:
+                    if parent is None or sha not in boundaries:
                         files.extend(reader.diff(sha, parent))
-                    except HistoryError:
-                        if complete:
-                            raise
         if since is not None or until is not None:
             lower = since.replace(tzinfo=UTC).timestamp() if since is not None else float("-inf")
             upper = until.replace(tzinfo=UTC).timestamp() if until is not None else float("inf")
@@ -206,7 +227,14 @@ def query(
                 head_sha=tip,
                 files=files,
                 coverage="complete" if complete else "partial",
-                diagnostics=[] if complete else ["shallow_history"],
+                diagnostics=[]
+                if complete
+                else [
+                    Diagnostic(
+                        rule_id="shallow_history",
+                        reason="History may omit unavailable parents.",
+                    )
+                ],
                 change_frequency={name: len(observed[name]) for name in sorted(observed)},
             ),
             format,

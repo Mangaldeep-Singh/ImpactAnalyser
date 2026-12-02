@@ -22,13 +22,18 @@ class HistoryError(ValueError):
 class GitReader:
     def __init__(self, path: Path) -> None:
         self.root = path.resolve()
+        # Locate the checkout boundary before selecting any executable from PATH.
+        checkout = next(
+            (p for p in (self.root, *self.root.parents) if (p / ".git").exists()),
+            self.root,
+        )
         directories = map(Path, os.get_exec_path())
         executable = next(
             (
                 p / _GIT_NAME
                 for p in directories
                 if p.is_absolute()
-                and not p.resolve().is_relative_to(self.root)
+                and not (p / _GIT_NAME).resolve().is_relative_to(checkout)
                 and (p / _GIT_NAME).is_file()
                 and os.access(p / _GIT_NAME, os.X_OK)
             ),
@@ -39,6 +44,11 @@ class GitReader:
         self.executable = str(executable.resolve())
         self.root = Path(self._git("rev-parse", "--show-toplevel").decode().rstrip("\r\n"))
         self.git_dir = Path(self._git("rev-parse", "--absolute-git-dir").decode().rstrip("\r\n"))
+        self.common_dir = Path(
+            self._git("rev-parse", "--path-format=absolute", "--git-common-dir")
+            .decode()
+            .rstrip("\r\n")
+        )
         if Path(self.executable).is_relative_to(self.root.resolve()):
             raise HistoryError("Git executable must be outside the scanned checkout")
 
@@ -54,6 +64,8 @@ class GitReader:
         )
         command = [
             self.executable,
+            "-C",
+            str(self.root),
             "--no-pager",
             "--no-optional-locks",
             "--no-replace-objects",
@@ -71,7 +83,7 @@ class GitReader:
         try:
             with subprocess.Popen(
                 command,
-                cwd=self.root,
+                cwd=Path(self.executable).parent,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -111,6 +123,23 @@ class GitReader:
     @property
     def shallow(self) -> bool:
         return self._git("rev-parse", "--is-shallow-repository").strip() == b"true"
+
+    def shallow_boundaries(self) -> set[str]:
+        if not self.shallow:
+            return set()
+        location = Path(
+            self._git("rev-parse", "--path-format=absolute", "--git-path", "shallow")
+            .decode()
+            .rstrip("\r\n")
+        )
+        with location.open("rb") as stream:
+            data = stream.read(_MAX_OUTPUT + 1)
+        if len(data) > _MAX_OUTPUT:
+            raise HistoryError("Git shallow boundary exceeds the output limit")
+        boundaries = set(data.decode("ascii", "replace").splitlines())
+        if not all(_OID.fullmatch(sha) for sha in boundaries):
+            raise HistoryError("Invalid Git shallow boundary")
+        return boundaries
 
     def refs(self) -> tuple[str, ...]:
         return tuple(
@@ -219,9 +248,9 @@ class GitReader:
             if not entry:
                 continue
             _, _, old, new, status = entry.decode("ascii").split()
-            path = next(fields).decode("utf-8")
+            path = _decode_utf8_path(next(fields))
             kind = status[0]
-            new_path = next(fields).decode("utf-8") if kind == "R" else path
+            new_path = _decode_utf8_path(next(fields)) if kind == "R" else path
             result.append(
                 FileDelta(
                     parent=parent,
@@ -257,19 +286,7 @@ class GitReader:
         result = []
         sha, origin, line, boundary, origin_path = "", 0, 0, False, path
         for field in raw.split(b"\n"):
-            parts = field.split()
-            if (
-                parts
-                and _OID.fullmatch(parts[0].decode("ascii", "ignore"))
-                and len(parts) in (3, 4)
-            ):
-                sha, origin, line = parts[0].decode(), int(parts[1]), int(parts[2])
-                boundary, origin_path = False, path
-            elif field == b"boundary":
-                boundary = True
-            elif field.startswith(b"filename "):
-                origin_path = _decode_path(field[9:])
-            elif field.startswith(b"\t"):
+            if field.startswith(b"\t"):
                 result.append(
                     BlameLine(
                         sha=sha,
@@ -279,12 +296,26 @@ class GitReader:
                         boundary=boundary,
                     )
                 )
+                continue
+            parts = field.split()
+            if (
+                parts
+                and _OID.fullmatch(parts[0].decode("ascii", "replace"))
+                and len(parts) in (3, 4)
+                and all(part.isdigit() for part in parts[1:])
+            ):
+                sha, origin, line = parts[0].decode(), int(parts[1]), int(parts[2])
+                boundary, origin_path = False, path
+            elif field == b"boundary":
+                boundary = True
+            elif field.startswith(b"filename "):
+                origin_path = _decode_path(field[9:])
         return result
 
 
 def _decode_path(raw: bytes) -> str:
     if not raw.startswith(b'"'):
-        return raw.decode("utf-8")
+        return _decode_utf8_path(raw)
     escapes = {
         b"t": b"\t",
         b"n": b"\n",
@@ -296,8 +327,17 @@ def _decode_path(raw: bytes) -> str:
         b'"': b'"',
         b"\\": b"\\",
     }
-    return re.sub(
-        rb"\\([0-7]{3}|.)",
-        lambda m: bytes([int(m[1], 8)]) if len(m[1]) == 3 else escapes[m[1]],
-        raw[1:-1],
-    ).decode("utf-8")
+    return _decode_utf8_path(
+        re.sub(
+            rb"\\([0-7]{3}|.)",
+            lambda m: bytes([int(m[1], 8)]) if len(m[1]) == 3 else escapes[m[1]],
+            raw[1:-1],
+        )
+    )
+
+
+def _decode_utf8_path(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HistoryError("Git path is not valid UTF-8; history comparison unavailable") from exc

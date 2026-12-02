@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -85,3 +86,26 @@ def test_merge_and_diverged_base(repository):
     merge = reader.revision("HEAD")
     assert merge.merge and merge.parents == (head, side)
     assert [d.new_path for d in reader.diff(merge.sha, head)] == ["side.txt"]
+
+
+def test_blame_content_that_looks_like_header(repository):
+    repo, base, _ = repository
+    (repo / "new.txt").write_text(f"keep\n{base} 99 88\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "hash-shaped source line")
+    reader = GitReader(repo)
+    first, second = reader.blame("HEAD", "new.txt")
+    assert (first.line, first.sha) == (1, base)
+    assert (second.line, second.sha) == (2, reader.resolve("HEAD"))
+
+
+def test_checkout_path_entry_is_excluded_before_launch(repository, monkeypatch):
+    repo, _, head = repository
+    tools = repo / "tools"
+    nested = repo / "nested"
+    tools.mkdir()
+    nested.mkdir()
+    fake = tools / ("git.exe" if os.name == "nt" else "git")
+    fake.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.environ["PATH"])
+    assert GitReader(nested).resolve("HEAD") == head

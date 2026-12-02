@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 
 from impactanalyser.cli.main import app
 from impactanalyser.history.git_reader import GitReader, HistoryError
-from impactanalyser.history.index import HistoryIndex
+from impactanalyser.history.index import HistoryIndex, repository_id
 
 
 def test_index_incremental_and_diverged(repository, tmp_path):
@@ -35,19 +35,42 @@ def test_report_roundtrip_and_version(repository, tmp_path):
     reader = GitReader(repo)
     path = tmp_path / "index.sqlite"
     store = HistoryIndex(path, reader)
-    payload = '{"schema_version":"1.0","report_id":"example"}'
-    store.save_report("example", payload, 10)
-    assert store.load_report("example", 9) == payload
-    assert store.load_report("example", 10) is None
+    report_id = "00000000-0000-4000-8000-000000000001"
+    payload = json.dumps(
+        {
+            **reader.compare("base", "HEAD").model_dump(),
+            "schema_version": "1.0",
+            "report_id": report_id,
+            "repository_id": repository_id(reader),
+            "created_at": "2026-12-02T00:00:00Z",
+            "coverage": "partial",
+            "findings": [],
+            "diagnostics": [],
+        }
+    )
+    store.save_report(report_id, payload, 10)
+    assert store.load_report(report_id, 9) == payload
+    assert store.load_report(report_id, 10) is None
+    with pytest.raises(HistoryError, match="Invalid history report envelope"):
+        store.save_report(
+            report_id,
+            json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "report_id": report_id,
+                }
+            ),
+            10,
+        )
     with pytest.raises(sqlite3.IntegrityError):
-        store.save_report("example", payload, 11)
+        store.save_report(report_id, payload, 11)
     with pytest.raises(HistoryError, match="outside"):
         HistoryIndex(repo / "inside.sqlite", reader)
     with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA user_version=99")
     before = path.read_bytes()
     with pytest.raises(HistoryError, match="Unsupported"):
-        store.load_report("example", 9)
+        store.load_report(report_id, 9)
     with pytest.raises(HistoryError, match="Unsupported"):
         store.refresh("main")
     assert path.read_bytes() == before
@@ -76,6 +99,30 @@ def test_failed_refresh_keeps_previous_checkpoint(repository, tmp_path, monkeypa
         store.changes("main", expected_tip=head)
 
 
+def test_linked_worktree_rejects_index_in_common_git_dir(repository, tmp_path):
+    repo, _, head = repository
+    worktree = tmp_path / "linked"
+    git(repo, "worktree", "add", "--detach", str(worktree), head)
+    reader = GitReader(worktree)
+    with pytest.raises(HistoryError, match="outside"):
+        HistoryIndex(repo / ".git" / "index.sqlite", reader)
+
+
+def test_deepening_unchanged_tip_matches_cold_index(repository, tmp_path):
+    repo, _, head = repository
+    shallow = tmp_path / "shallow"
+    git(tmp_path, "clone", "--no-local", "--depth=1", str(repo), str(shallow))
+    reader = GitReader(shallow)
+    store = HistoryIndex(tmp_path / "index.sqlite", reader)
+    assert store.refresh("main") == (head, 1, False)
+    assert store.changes("main") == []
+    git(shallow, "fetch", "--unshallow")
+    assert store.refresh("main") == (head, 2, True)
+    fresh = HistoryIndex(tmp_path / "fresh.sqlite", reader)
+    assert fresh.refresh("main") == (head, 2, True)
+    assert store.changes("main") == fresh.changes("main")
+
+
 def test_history_cli(repository, tmp_path):
     repo, base, head = repository
     runner = CliRunner()
@@ -100,6 +147,9 @@ def test_history_cli(repository, tmp_path):
     commit = invoke("commit", "HEAD", "--blame", "new.txt")
     assert commit.exit_code == 0
     assert json.loads(commit.stdout)["blame"][0]["sha"] == base
+    partial = invoke("commit", "HEAD", "--blame", "absent.txt")
+    assert partial.exit_code == 0
+    assert json.loads(partial.stdout)["diagnostics"][0]["rule_id"] == "blame_unavailable"
     cold = invoke("query", "--path", "old.txt")
     warm = invoke("query", "--path", "old.txt", "--index", str(index))
     assert cold.exit_code == warm.exit_code == 0
