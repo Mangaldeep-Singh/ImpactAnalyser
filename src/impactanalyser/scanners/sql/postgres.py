@@ -1,0 +1,127 @@
+"""Static PostgreSQL declarations and unresolved SQL references."""
+
+import hashlib
+
+from sqlglot import exp
+from sqlglot.optimizer.scope import Scope, traverse_scope
+
+from impactanalyser.core.identifiers import (
+    postgres_column_id,
+    postgres_identifier,
+    postgres_object_id,
+)
+from impactanalyser.core.models import AdapterResult
+from impactanalyser.core.observations import Observations
+from impactanalyser.core.sql_source import identifier, line_at, relation, sql_statements
+
+
+def analyze_postgres(source: str, file: str) -> AdapterResult:
+    out = Observations("postgres", file, source)
+    for line, text, stmt in sql_statements(source, "postgres"):
+        if not isinstance(
+            stmt,
+            (
+                exp.Create,
+                exp.Alter,
+                exp.Select,
+                exp.Insert,
+                exp.Update,
+                exp.Delete,
+                exp.SetOperation,
+            ),
+        ):
+            out.unknown(line, "postgres.unsupported", "Unrecognized or unsupported SQL statement")
+            continue
+        body_id = hashlib.sha256(f"{file}\0{text}".encode()).hexdigest()
+        owner = out.node(
+            f"pg://statement/{body_id}", stmt.key, "sql_statement", line, "postgres.statement"
+        )
+        declared = _declaration(out, owner, stmt, line)
+        cte_uses = {
+            id(table)
+            for scope in traverse_scope(stmt)
+            for _, (table, resolved) in scope.selected_sources.items()
+            if isinstance(table, exp.Table) and isinstance(resolved, Scope)
+        }
+        for table in stmt.find_all(exp.Table):
+            if table is declared or id(table) in cte_uses:
+                continue
+            schema, schema_q, name, name_q = relation(table)
+            at = line_at(table, line)
+            if not name:
+                out.unknown(at, "postgres.relation_dynamic", "Relation is not a plain identifier")
+                continue
+            namespace = (
+                postgres_object_id(schema, name, quoted=(schema_q, name_q)).removesuffix("/table")
+                if schema
+                else None
+            )
+            out.reference(
+                owner,
+                postgres_identifier(name, quoted=name_q),
+                "table",
+                at,
+                "postgres.table_ref",
+                namespace,
+            )
+        for column in stmt.find_all(exp.Column):
+            name, quoted = identifier(column.this)
+            if name:
+                out.reference(
+                    owner,
+                    postgres_identifier(name, quoted=quoted),
+                    "column",
+                    line_at(column, line),
+                    "postgres.column_ref",
+                    namespace=None,
+                )
+    return out.result()
+
+
+def _declaration(
+    out: Observations,
+    owner: str,
+    stmt: exp.Expression,
+    line: int,
+) -> exp.Table | None:
+    if not isinstance(stmt, (exp.Create, exp.Alter)):
+        return None
+    kind = str(stmt.args.get("kind", "")).lower()
+    target = stmt.this
+    table = target.this if isinstance(target, exp.Schema) else target
+    if kind not in {"table", "view"} or not isinstance(table, exp.Table):
+        out.unknown(line, "postgres.ddl_unsupported", "Unsupported DDL target")
+        return None
+    schema, schema_q, name, name_q = relation(table)
+    at = line_at(table, line)
+    if not schema:
+        out.unknown(at, "postgres.search_path", "Declaration requires a schema or search path")
+        return None
+    base = postgres_object_id(schema, name, object_type=kind, quoted=(schema_q, name_q))
+    if isinstance(stmt, exp.Create):
+        owner = out.node(
+            base, postgres_identifier(name, quoted=name_q), kind, at, "postgres.declare"
+        )
+    else:
+        for action in stmt.args.get("actions", []):
+            if not isinstance(
+                action,
+                (exp.ColumnDef, exp.AlterColumn, exp.Drop, exp.RenameColumn, exp.AlterRename),
+            ):
+                out.unknown(
+                    line_at(action, line), "postgres.alter_unsupported", "Unsupported ALTER action"
+                )
+    for col in stmt.find_all(exp.ColumnDef):
+        column, column_q = identifier(col.this)
+        if not column:
+            continue
+        column_id = out.node(
+            postgres_column_id(schema, name, column, quoted=(schema_q, name_q, column_q)),
+            postgres_identifier(column, quoted=column_q),
+            "column",
+            line_at(col, line),
+            "postgres.column_decl",
+        )
+        if isinstance(stmt, exp.Create):
+            out.link(owner, column_id, "contains", line_at(col, line), "postgres.column_decl")
+    return table if isinstance(stmt, exp.Create) else None
