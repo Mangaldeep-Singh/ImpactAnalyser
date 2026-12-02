@@ -43,3 +43,9 @@ The inventory fix in 6fe0767 recognizes nested Python application layouts and ad
 The product scope includes Stages 1–20. The Day-30 document is the first end-to-end acceptance milestone. Stage 8 remains in progress because the runtime cannot yet derive source-backed symbol queries or dependency events. ADR-006 remains proposed. Next acceptance work includes scoped symbol linking across applications and cold/warm index benchmarking.
 
 Post-review verification on Windows returned `41 passed, 1 skipped in 32.12s` for pytest, `All checks passed!` for Ruff, and `Success: no issues found in 17 source files` for mypy. The skip was native symlink creation (WinError 1314). Windows junctions, linked-worktree index isolation and shallow deepening at an unchanged tip passed.
+
+## 2026-12-02 — Wave 2A / canonical IR and source adapters
+
+Stage 9 completed after round-trip, quoted identifier and evidence checks. Implemented isolated Python, OpenAPI, PostgreSQL, Oracle and migration adapters in 38c666d, 741e528 and 8e82b13. Review fix 89d5fc5 rejects conflicting IR identities and unsupported certainty, preserves reference qualifiers and lexical ownership, corrects OpenAPI locations and categories, masks Oracle alternative quotes and distinguishes migration constraints and downgrade operations. Stage 10 remains in progress pending broader rule and multi-app coverage. Integrated linking and impact output remain downstream.
+
+Post-review Windows run: pytest `74 passed, 1 skipped in 33.24s`, Ruff `All checks passed!`, mypy `Success: no issues found in 24 source files`. The native symlink test skipped with WinError 1314. The junction test passed.
