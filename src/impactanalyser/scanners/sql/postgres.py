@@ -37,6 +37,17 @@ def analyze_postgres(source: str, file: str) -> AdapterResult:
         owner = out.node(
             f"pg://statement/{body_id}", stmt.key, "sql_statement", line, "postgres.statement"
         )
+        # The local IR has no catalog identity or multi-part column qualifier.
+        # Dropping those qualifiers could bind a remote name to a local object.
+        if any(t.catalog for t in stmt.find_all(exp.Table)) or any(
+            c.db or c.catalog for c in stmt.find_all(exp.Column)
+        ):
+            out.unknown(
+                line,
+                "postgres.extended_qualification",
+                "Unsupported catalog or column qualification",
+            )
+            continue
         declared, owner = _declaration(out, owner, stmt, line)
         try:
             cte_uses = {

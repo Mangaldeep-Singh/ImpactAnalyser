@@ -118,7 +118,19 @@ def analyze_oracle(source: str, file: str, default_schema: str | None = None) ->
             if target:
                 out.reference(node, target[1], "table", line, "oracle.synonym")
             out.unknown(line, "oracle.synonym_indirect", "Synonym target requires metadata")
-        if kind in {"view", "trigger"}:
+        if kind == "view":
+            # A qualified, direct FROM is sufficient to bind a local relation. More
+            # complex expressions retain an explicit coverage boundary.
+            tail = source[match.end() : _table_end(masked, match.end())]
+            simple = re.fullmatch(
+                rf"\s+AS\s+SELECT\s+\*\s+FROM\s+({_NAME})\s*", tail, re.I
+            )
+            if simple and len(_parts(simple[1])) == 2:
+                at = source.count("\n", 0, match.end() + simple.start(1)) + 1
+                out.reference(node, simple[1], "table", at, "oracle.view_relation")
+            else:
+                out.unknown(line, "oracle.indirect_body", "View body needs further analysis")
+        if kind == "trigger":
             out.unknown(line, "oracle.indirect_body", "View or trigger body needs further analysis")
     for pattern, rule, kind in (
         (_ANCHOR, "oracle.anchor", "column"),

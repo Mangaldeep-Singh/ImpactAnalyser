@@ -199,7 +199,7 @@ def _candidates(
             if len(relations) != 1:
                 return relations
             return index.columns(ref.symbol, _canonical(relations[0]).rsplit("/", 1)[0])
-    if rule in {"oracle.synonym", "oracle.anchor"}:
+    if rule in {"oracle.synonym", "oracle.anchor", "oracle.view_relation"}:
         if remote:
             return []
         if rule == "oracle.synonym" and len(_parts(ref.symbol, "oracle")) == 1:

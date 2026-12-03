@@ -59,6 +59,7 @@ class Diagnostic(HistoryRecord):
     revision: Literal["base", "head"] | None = None
     file: str | None = None
     line: int | None = None
+    snippet: str | None = None
     certainty: Literal["unknown"] = "unknown"
 
 

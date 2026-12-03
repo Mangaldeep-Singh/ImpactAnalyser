@@ -104,6 +104,7 @@ def _issues(snap: SourceSnapshot, side: Literal["base", "head"]) -> list[Diagnos
                 revision=side,
                 file=evidence.file,
                 line=evidence.line,
+                snippet=evidence.snippet,
             )
         )
     for diag in snap.linked.diagnostics:
@@ -118,6 +119,7 @@ def _issues(snap: SourceSnapshot, side: Literal["base", "head"]) -> list[Diagnos
                 revision=side,
                 file=ref.evidence[0].file,
                 line=ref.evidence[0].line,
+                snippet=ref.evidence[0].snippet,
             )
         )
     return issues
@@ -203,9 +205,18 @@ def compare_sources(
                     for line, stmt_text, stmt in sql_statements(
                         head.sources[anchor.source_file], "postgres"
                     ):
-                        if isinstance(stmt, exp.Create) and isinstance(stmt.this, exp.Schema):
+                        if (
+                            isinstance(stmt, exp.Create)
+                            and isinstance(stmt.this, exp.Schema)
+                            and isinstance(stmt.this.this, exp.Table)
+                        ):
+                            schema, sq, name, nq = relation(stmt.this.this)
+                            declared = postgres_object_id(schema, name, quoted=(sq, nq))
                             end = line + stmt_text.count("\n")
-                            if line <= (anchor.source_line or 0) <= end:
+                            if (
+                                declared == anchor.metadata["canonical_id"]
+                                and line <= (anchor.source_line or 0) <= end
+                            ):
                                 evidence[-1].update(
                                     line=line,
                                     end_line=end,
