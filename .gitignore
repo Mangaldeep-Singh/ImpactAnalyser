@@ -38,3 +38,4 @@ venv/
 htmlcov/
 coverage.xml
 node_modules/
+test-logs/

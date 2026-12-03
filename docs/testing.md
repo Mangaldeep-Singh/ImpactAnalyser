@@ -35,3 +35,15 @@ Use synthetic repositories and supplied schema/API artifacts. Keep credentials a
 | Missing revision or merge base | Required comparison exits 1 with a diagnostic; missing optional blame yields partial coverage. |
 | Two files repeatedly changed together | Frequency and blame appear only as historical evidence. Source graph edges and certainty match a source-only run. |
 | Interrupted index update or changed ref | Restart matches a cold analysis; stale generations cannot leak into the selected ref. |
+
+## Local ClearLedger acceptance run
+
+Place the ClearLedger testbed beside the ImpactAnalyser checkout. The normal pytest suite includes its read-only inventory check. The check expects Python, SQL, Oracle and OpenAPI artifacts, three migration frameworks, and recovery from the testbed's intentional encoding and syntax errors. A missing sibling produces a visible skip.
+
+From the ImpactAnalyser root on Windows:
+
+```powershell
+.venv/Scripts/python.exe scripts/log_check.py "Expect ClearLedger inventory and the regression suite to pass" .venv/Scripts/python.exe -m pytest -v -rs
+```
+
+The runner prints the local log path before execution and returns the child exit code. Each run has a separate file, including retries. Review the command, expected outcome, combined output and exit code there.

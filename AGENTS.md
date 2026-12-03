@@ -13,6 +13,9 @@ Build a maintainable change-impact analyzer whose findings can be checked agains
 
 ## Implement and verify
 
+- Include the sibling ClearLedger checkout in local pytest runs as a read-only inventory testbed. Report a skip if it is unavailable. Never run its scripts or initialize its Git scenarios.
+- For every verification command, including targeted tests, retries, lint and type checks, run `python scripts/log_check.py "expected outcome" executable arguments...` from the project environment. Link the generated local log in the completion report. Choose checks that emit summaries and diagnostics without dumping scanned source, secrets or raw inventory. Keep logs in the ignored `test-logs/` directory.
+
 - Deliver the smallest coherent vertical slice. Use focused, typed modules and meaningful names. Avoid unrelated edits, unnecessary dependencies, premature abstractions, fake implementations and silent fallbacks. Handle failures explicitly and expose partial analysis.
 - Follow the [testing strategy](docs/testing.md). Test every parser, analyzer and risk rule, including positive, negative and unsupported inputs. Add integration, boundary, regression, property and end-to-end cases as applicable. Use controlled synthetic inputs and test databases.
 - Use configured lint, formatting, type, coverage and dependency checks as appropriate. Never weaken checks to pass. Bound resource use on large repositories. Consider incremental work where practical; measure parsing and graph traversal separately before adding caching or parallelism. Record workload, limits and deterministic output checks.
