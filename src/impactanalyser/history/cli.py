@@ -12,8 +12,10 @@ import typer
 from pydantic import BaseModel
 
 from impactanalyser.history.git_reader import GitReader, HistoryError
+from impactanalyser.history.impact import compare_sources
 from impactanalyser.history.index import HistoryIndex, repository_id
 from impactanalyser.history.models import BlameLine, Diagnostic, FileDelta, Revision
+from impactanalyser.history.snapshot import read_snapshot
 
 app = typer.Typer(no_args_is_help=True, help="Inspect local Git history.")
 
@@ -46,11 +48,13 @@ class Report(BaseModel):
     base_tip_sha: str | None = None
     merge_base_sha: str | None = None
     comparison_policy: str | None = None
-    findings: tuple[()] | None = None
+    findings: list[dict[str, object]] | None = None
     change_frequency: dict[str, int] | None = None
 
     def as_json(self, *, indent: int | None = None) -> str:
         required = self.model_fields_set | {"schema_version", "evidence_kind", "coverage"}
+        if self.findings is not None:
+            required.discard("evidence_kind")
         return self.model_dump_json(
             indent=indent,
             exclude=set(type(self).model_fields) - required,
@@ -75,6 +79,8 @@ def _emit(report: Report, format: Format) -> None:
     for delta in report.files:
         name = delta.new_path or delta.old_path
         typer.echo(f"{delta.kind} {name} [{delta.parent or 'root'}]")
+    for finding in report.findings or []:
+        typer.echo(f"{finding['certainty']} {finding['consumer_id']} -> {finding['target_id']}")
     for line in report.blame or []:
         typer.echo(f"{line.line}: {line.sha} {line.origin_path}:{line.origin_line}")
     for diagnostic in report.diagnostics:
@@ -93,21 +99,25 @@ def compare(
     with _errors():
         reader = GitReader(repo)
         resolved = reader.compare(base, head)
+        files = reader.diff(resolved.head_sha, resolved.merge_base_sha)
+        renames = {
+            d.old_path: d.new_path for d in files if d.kind == "R" and d.old_path and d.new_path
+        }
+        findings, issues = compare_sources(
+            read_snapshot(reader, resolved.merge_base_sha),
+            read_snapshot(reader, resolved.head_sha),
+            renames,
+        )
         now = datetime.now(UTC)
         report = Report(
             **resolved.model_dump(),
-            files=reader.diff(resolved.head_sha, resolved.merge_base_sha),
+            files=files,
             report_id=str(uuid4()),
             created_at=now,
             repository_id=repository_id(reader),
-            findings=(),
-            coverage="partial",
-            diagnostics=[
-                Diagnostic(
-                    rule_id="source_impact_not_analyzed",
-                    reason="Source impact analysis is unavailable for this history comparison.",
-                )
-            ],
+            findings=findings,
+            coverage="partial" if issues else "complete",
+            diagnostics=issues,
         )
         if index is not None:
             assert report.report_id is not None

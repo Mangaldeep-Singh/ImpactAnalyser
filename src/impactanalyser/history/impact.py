@@ -1,0 +1,251 @@
+"""Compare source-backed dependencies at two immutable revisions."""
+
+from collections import defaultdict
+from dataclasses import replace
+from hashlib import sha256
+from typing import Literal
+
+import yaml
+from sqlglot import exp
+
+from impactanalyser.core.certainty import path_certainty, path_confidence
+from impactanalyser.core.graph import DependencyGraph
+from impactanalyser.core.identifiers import api_operation_id, postgres_column_id, postgres_object_id
+from impactanalyser.core.models import AdapterResult, DependencyEdge, DependencyNode
+from impactanalyser.core.sql_source import identifier, relation, sql_statements
+from impactanalyser.history.models import Diagnostic
+from impactanalyser.history.snapshot import SourceSnapshot
+from impactanalyser.linking.resolver import link_adapters
+
+_TARGET_TYPES = {"table", "column", "view", "operation", "endpoint"}
+
+
+def _yaml_digest(root: yaml.Node) -> str:
+    """Hash YAML nodes once, independent of mapping order and presentation."""
+    memo: dict[int, str] = {}
+
+    def digest(node: yaml.Node) -> str:
+        identity = id(node)
+        if identity in memo:
+            return memo[identity]
+        memo[identity] = "recursive-alias"
+        value: object
+        if isinstance(node, yaml.MappingNode):
+            value = sorted((digest(k), digest(v)) for k, v in node.value)
+        elif isinstance(node, yaml.SequenceNode):
+            value = [digest(child) for child in node.value]
+        else:
+            value = node.value
+        result = sha256(repr((node.tag, value)).encode()).hexdigest()
+        memo[identity] = result
+        return result
+
+    return digest(root)
+
+
+def _signatures(snapshot: SourceSnapshot) -> dict[tuple[str, str], str]:
+    """Compare parsed declarations; a table's column list is handled column by column."""
+    contracts = {}
+    by_file: dict[str, list[DependencyNode]] = defaultdict(list)
+    for node in snapshot.linked.nodes:
+        by_file[node.source_file].append(node)
+    for file, source in snapshot.sources.items():
+        nodes = by_file[file]
+        if any(n.id.startswith("pg://") for n in nodes):
+            for _, _, stmt in sql_statements(source, "postgres"):
+                if not isinstance(stmt, exp.Create):
+                    continue
+                target = stmt.this
+                table = target.this if isinstance(target, exp.Schema) else target
+                if not isinstance(table, exp.Table):
+                    continue
+                schema, sq, name, nq = relation(table)
+                if not schema:
+                    continue
+                if isinstance(target, exp.Schema):
+                    constraints = []
+                    for elem in target.expressions:
+                        if isinstance(elem, exp.ColumnDef):
+                            col, cq = identifier(elem.this)
+                            key = postgres_column_id(schema, name, col, quoted=(sq, nq, cq))
+                            contracts[(key, file)] = elem.sql(dialect="postgres", comments=False)
+                        else:
+                            constraints.append(elem.sql(dialect="postgres", comments=False))
+                    key = postgres_object_id(schema, name, quoted=(sq, nq))
+                    contracts[(key, file)] = repr(sorted(constraints))
+                elif stmt.args.get("kind") == "VIEW":
+                    key = postgres_object_id(schema, name, object_type="view", quoted=(sq, nq))
+                    contracts[(key, file)] = stmt.sql(dialect="postgres", comments=False)
+        if any(n.evidence[0].adapter == "openapi" for n in nodes):
+            # Node marks bound the original operation even for compact JSON and multiline YAML.
+            doc = yaml.compose(source, Loader=yaml.SafeLoader)
+            if isinstance(doc, yaml.MappingNode):
+                for key, paths in doc.value:
+                    if key.value != "paths" or not isinstance(paths, yaml.MappingNode):
+                        continue
+                    for path, methods in paths.value:
+                        if not isinstance(methods, yaml.MappingNode):
+                            continue
+                        for verb, operation in methods.value:
+                            if isinstance(operation, yaml.MappingNode):
+                                key_id = api_operation_id(str(verb.value), str(path.value))
+                                contracts[(key_id, file)] = _yaml_digest(operation)
+    return contracts
+
+
+def _issues(snap: SourceSnapshot, side: Literal["base", "head"]) -> list[Diagnostic]:
+    issues = [d.model_copy(update={"revision": side}) for d in snap.diagnostics]
+    for boundary in snap.linked.boundaries:
+        evidence = boundary.evidence[0]
+        issues.append(
+            Diagnostic(
+                rule_id=evidence.rule_id,
+                reason=boundary.reason,
+                revision=side,
+                file=evidence.file,
+                line=evidence.line,
+            )
+        )
+    for diag in snap.linked.diagnostics:
+        ref = diag.reference
+        reason = f"{diag.reason}: {ref.symbol}"
+        if diag.candidates:
+            reason += " (" + ", ".join(diag.candidates) + ")"
+        issues.append(
+            Diagnostic(
+                rule_id=f"link.{diag.reason}",
+                reason=reason,
+                revision=side,
+                file=ref.evidence[0].file,
+                line=ref.evidence[0].line,
+            )
+        )
+    return issues
+
+
+def _definitions(snapshot: SourceSnapshot) -> dict[str, DependencyNode]:
+    return {n.id: n for n in snapshot.linked.nodes if n.node_type in _TARGET_TYPES}
+
+
+def _edge_key(edge: DependencyEdge) -> tuple[str, str, str]:
+    return edge.source_id, edge.target_id, edge.relationship
+
+
+def compare_sources(
+    base: SourceSnapshot, head: SourceSnapshot, renames: dict[str, str] | None = None
+) -> tuple[list[dict[str, object]], list[Diagnostic]]:
+    renames = renames or {}
+    before, after = _definitions(base), _definitions(head)
+    present = {n.metadata["canonical_id"] for n in after.values()}
+    base_contracts, head_contracts = _signatures(base), _signatures(head)
+    explained: set[tuple[str, int | None]] = set()
+    incomplete_files = {d.file for d in head.diagnostics} | {
+        b.evidence[0].file for b in head.linked.boundaries
+    }
+    changes = {}
+    for key, node in before.items():
+        if renames.get(node.source_file, node.source_file) in incomplete_files:
+            continue
+        if key not in after:
+            # A multiplicity change can remap occurrence IDs without deleting a definition.
+            if node.metadata["canonical_id"] not in present:
+                changes[key] = "removed"
+        else:
+            signature = (str(node.metadata["canonical_id"]), node.source_file)
+            other = (str(after[key].metadata["canonical_id"]), after[key].source_file)
+            if signature in base_contracts and other in head_contracts:
+                if base_contracts[signature] != head_contracts[other]:
+                    changes[key] = "altered"
+
+    # Rebind HEAD observations with *only* absent definitions restored as candidates.
+    # This supplies a witness for dangling references. A base-only consumer can never survive.
+    ghosts = [before[k] for k in changes if k not in after and "#source=" not in k]
+    replay = link_adapters((*head.results, AdapterResult(nodes=ghosts))) if ghosts else head.linked
+    head_edges: dict[tuple[str, str, str], list[DependencyEdge]] = defaultdict(list)
+    for edge in replay.edges:
+        if edge.relationship not in {"contains", "defines"}:
+            head_edges[_edge_key(edge)].append(edge)
+    graph = DependencyGraph()
+    for node in base.linked.nodes:
+        graph.add_node(node)
+    witnesses = {}
+    for edge in base.linked.edges:
+        old_file = edge.evidence[0].file
+        matches = [
+            e
+            for e in head_edges.get(_edge_key(edge), [])
+            if e.evidence[0].file == renames.get(old_file, old_file)
+        ]
+        if not matches:
+            continue
+        witness = matches[0]
+        pair = [edge, witness]
+        joint = edge.model_copy(
+            update={
+                "certainty": path_certainty(pair),
+                "confidence": path_confidence(pair),
+                "evidence": edge.evidence + witness.evidence,
+            }
+        )
+        graph.add_edge(joint)
+        witnesses[joint.model_dump_json()] = pair
+    findings: list[dict[str, object]] = []
+    for key, change in sorted(changes.items()):
+        target = before[key]
+        for consumer, path in sorted(graph.impact_paths(key).items()):
+            evidence = [dict(revision="base", **target.evidence[0].model_dump(exclude_none=True))]
+            anchor = after.get(key) or after.get(key.partition("/column/")[0] + "/table")
+            if anchor:
+                evidence.append(
+                    dict(revision="head", **anchor.evidence[0].model_dump(exclude_none=True))
+                )
+                if anchor.node_type == "table" and anchor.id.startswith("pg://"):
+                    for line, stmt_text, stmt in sql_statements(
+                        head.sources[anchor.source_file], "postgres"
+                    ):
+                        if isinstance(stmt, exp.Create) and isinstance(stmt.this, exp.Schema):
+                            end = line + stmt_text.count("\n")
+                            if line <= (anchor.source_line or 0) <= end:
+                                evidence[-1].update(
+                                    line=line,
+                                    end_line=end,
+                                    snippet=stmt_text,
+                                    rule_id="PG_TABLE_SNAPSHOT",
+                                )
+                                break
+            for hop in path:
+                old, new = witnesses[hop.model_dump_json()]
+                explained.update((e.file, e.line) for e in new.evidence)
+                for revision, observation in (("base", old), ("head", new)):
+                    evidence.extend(
+                        dict(revision=revision, **e.model_dump(exclude_none=True))
+                        for e in observation.evidence
+                    )
+            rule = (
+                "PG_REMOVED_COLUMN_READ"
+                if change == "removed" and key.startswith("pg://") and target.node_type == "column"
+                else f"{target.node_type}_{change}".upper()
+            )
+            findings.append(
+                dict(
+                    rule_id=rule,
+                    target_id=key,
+                    consumer_id=consumer,
+                    certainty=path_certainty(list(path)).value,
+                    confidence=path_confidence(list(path)),
+                    evidence=evidence,
+                )
+            )
+    # An unresolved head use with a unique removed target is accounted for by the finding.
+    remaining = {d.reference.model_dump_json() for d in replay.diagnostics}
+    diagnostics = tuple(
+        d
+        for d in head.linked.diagnostics
+        if d.reference.model_dump_json() in remaining
+        or d.reason != "unresolved"
+        or (d.reference.evidence[0].file, d.reference.evidence[0].line) not in explained
+    )
+    issues = _issues(base, "base") + _issues(
+        replace(head, linked=replace(head.linked, diagnostics=diagnostics)), "head"
+    )
+    return findings, issues

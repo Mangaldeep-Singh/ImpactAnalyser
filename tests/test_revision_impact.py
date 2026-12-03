@@ -1,0 +1,121 @@
+import json
+
+import pytest
+from conftest import git
+from typer.testing import CliRunner
+
+from impactanalyser.cli.main import app
+from impactanalyser.history.git_reader import GitReader
+from impactanalyser.history.index import HistoryIndex
+
+
+@pytest.mark.parametrize("case", ["drop", "rename", "add", "ambiguous", "oracle", "fixed", "bad"])
+def test_source_comparison(repository, tmp_path, case):
+    repo, _, _ = repository
+    file = repo / "schema.sql"
+    table = "CREATE TABLE public.customer (\n id integer,\n email text\n);"
+    other = "\nCREATE TABLE archive.customer (email text);" if case == "ambiguous" else ""
+    file.write_text(table + other, encoding="utf-8")
+    query = repo / "src" / "app" / "customer.py"
+    query.parent.mkdir(parents=True)
+    relation = "customer" if case == "ambiguous" else "public.customer"
+    query.write_text(
+        f'def load(cursor):\n    cursor.execute("SELECT email FROM {relation}")\n', encoding="utf-8"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "source base")
+    git(repo, "tag", "source-base")
+    replacement = {
+        "bad": "CREATE TABLE public.customer (",
+        "add": table.replace("email text", "email text, nickname text"),
+        "rename": table.replace("email text", "contact text"),
+        "oracle": table,
+    }.get(case, table.replace(",\n email text", ""))
+    file.write_text(replacement + other, encoding="utf-8")
+    if case == "oracle":
+        (repo / "proc.pkb").write_text("BEGIN\nEXECUTE IMMEDIATE sql_text;\nEND;")
+    if case == "fixed":
+        query.write_text('def load(cursor):\n    cursor.execute("SELECT id FROM public.customer")')
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "source head")
+    file.write_text("uncommitted and deliberately invalid")
+    index = tmp_path / "report.sqlite"
+    outcome = CliRunner().invoke(
+        app,
+        [
+            "history",
+            "compare",
+            "HEAD",
+            "--base",
+            "source-base",
+            "--repo",
+            str(repo),
+            "--format",
+            "json",
+            "--index",
+            str(index),
+        ],
+    )
+    assert outcome.exit_code == 0, outcome.exception
+    payload = json.loads(outcome.stdout)
+    assert (
+        json.loads(HistoryIndex(index, GitReader(repo)).load_report(payload["report_id"], 0))
+        == payload
+    )
+    if case in {"drop", "rename"}:
+        (finding,) = payload["findings"]
+        assert (finding["certainty"], finding["target_id"], finding["consumer_id"]) == (
+            "confirmed",
+            "pg://public/customer/column/email",
+            "py://app.customer:load",
+        )
+        assert [(e["revision"], e["file"], e["line"]) for e in finding["evidence"]] == [
+            ("base", "schema.sql", 3),
+            ("head", "schema.sql", 1),
+            ("base", "src/app/customer.py", 2),
+            ("head", "src/app/customer.py", 2),
+        ]
+        assert "id integer" in finding["evidence"][1]["snippet"]
+        assert payload["coverage"] == "complete"
+    else:
+        assert payload["findings"] == []
+    if case == "ambiguous":
+        assert any(i["rule_id"] == "link.ambiguous" for i in payload["diagnostics"])
+    if case == "oracle":
+        assert any(
+            i["file"] == "proc.pkb" and i["line"] == 2 and i["certainty"] == "unknown"
+            for i in payload["diagnostics"]
+        )
+    if case == "bad":
+        assert payload["coverage"] == "partial"
+
+
+@pytest.mark.parametrize(
+    "head_spec, expected",
+    [
+        ('{"responses":{"200":{"description":"ok"}},"operationId":"read"}', False),
+        ('{"responses":{"404":{"description":"missing"}},"operationId":"read"}', True),
+    ],
+)
+def test_api_comparison_uses_operation_structure(head_spec, expected):
+    from pathlib import Path
+
+    from impactanalyser.history.impact import compare_sources
+    from impactanalyser.history.snapshot import SourceSnapshot
+    from impactanalyser.linking.resolver import link_adapters
+    from impactanalyser.scanners.openapi.adapter import analyze_openapi
+    from impactanalyser.scanners.python.adapter import analyze_python
+
+    def scan(operation):
+        spec = '{"openapi":"3.0.0","paths":{"/customer":{"get":' + operation + "}}}"
+        query = 'requests.get("/customer")'
+        results = (analyze_openapi(spec, "openapi.json"), analyze_python(query, Path("repo.py")))
+        return SourceSnapshot(
+            link_adapters(results), results, (), {"openapi.json": spec, "repo.py": query}
+        )
+
+    base = scan('{"operationId":"read", "responses":{"200":{"description":"ok"}}}')
+    findings, _ = compare_sources(base, scan(head_spec))
+    assert bool(findings) == expected
+    if expected:
+        assert findings[0]["target_id"] == "api://GET:/customer"

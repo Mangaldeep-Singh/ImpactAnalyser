@@ -35,8 +35,31 @@ def test_graph_returns_downstream_impacted_nodes() -> None:
     graph.add_node(database)
     graph.add_node(repository)
     graph.add_node(endpoint)
-    graph.add_edge(_edge(database.id, repository.id, "repo.py"))
-    graph.add_edge(_edge(repository.id, endpoint.id, "api.py"))
+    graph.add_edge(_edge(repository.id, database.id, "repo.py"))
+    graph.add_edge(_edge(endpoint.id, repository.id, "api.py"))
 
     impacted = graph.impacted_by(database.id)
     assert [item["id"] for item in impacted] == [endpoint.id, repository.id]
+
+
+def test_reverse_paths_choose_one_evidenced_route_with_weakest_hop():
+    from impactanalyser.core.certainty import path_certainty
+
+    graph = DependencyGraph()
+    for name in "abcd":
+        graph.add_node(DependencyNode(id=name, name=name, node_type="test", source_file="test"))
+    for source, target, certainty in [
+        ("b", "a", Certainty.INFERRED),
+        ("b", "a", Certainty.UNKNOWN),
+        ("c", "b", Certainty.CONFIRMED),
+        ("d", "c", Certainty.UNKNOWN),
+        ("a", "c", Certainty.CONFIRMED),
+    ]:
+        graph.add_edge(_edge(source, target, "test").model_copy(update={"certainty": certainty}))
+    paths = graph.impact_paths("a")
+    assert {name: path_certainty(list(path)) for name, path in paths.items()} == {
+        "b": Certainty.INFERRED,
+        "c": Certainty.INFERRED,
+        "d": Certainty.UNKNOWN,
+    }
+    assert [edge.source_id for edge in paths["d"]] == ["b", "c", "d"]

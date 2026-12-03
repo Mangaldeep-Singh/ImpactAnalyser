@@ -150,6 +150,24 @@ class GitReader:
             .splitlines()
         )
 
+    def tree_files(self, sha: str) -> list[tuple[str, str, str, int]]:
+        """List tracked entries without consulting the index, attributes or checkout."""
+        raw = self._git("ls-tree", "-rlz", self.resolve(sha))
+        entries = []
+        for record in raw.split(b"\0"):
+            if record:
+                header, path = record.split(b"\t", 1)
+                mode, _, oid, size = header.decode("ascii").split()
+                entries.append(
+                    (_decode_utf8_path(path), mode, oid, 0 if size == "-" else int(size))
+                )
+        return sorted(entries)
+
+    def raw_blob(self, oid: str) -> bytes:
+        if not _OID.fullmatch(oid):
+            raise HistoryError("Invalid blob object ID")
+        return self._git("cat-file", "blob", oid)
+
     def resolve(self, selector: str) -> str:
         if not _SELECTOR.fullmatch(selector) or selector.startswith("-"):
             raise HistoryError("Invalid revision selector")

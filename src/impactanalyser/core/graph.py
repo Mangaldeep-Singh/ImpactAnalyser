@@ -1,8 +1,13 @@
-"""Dependency graph operations."""
+"""Dependency graph operations over consumer-to-target edges."""
+
+from heapq import heappop, heappush
+from itertools import count
 
 import networkx as nx
 
-from impactanalyser.core.models import DependencyEdge, DependencyNode
+from impactanalyser.core.models import Certainty, DependencyEdge, DependencyNode
+
+_STRENGTH = {Certainty.CONFIRMED: 0, Certainty.INFERRED: 1, Certainty.UNKNOWN: 2}
 
 
 class DependencyGraph:
@@ -17,11 +22,38 @@ class DependencyGraph:
             raise ValueError("Both dependency nodes must exist before adding an edge")
         self._graph.add_edge(edge.source_id, edge.target_id, **edge.model_dump())
 
-    def impacted_by(self, node_id: str) -> list[dict[str, object]]:
+    def impact_paths(self, node_id: str) -> dict[str, tuple[DependencyEdge, ...]]:
+        """Return one strongest evidenced path per consumer, nearest hop first.
+
+        Minimax traversal settles each node once. Ties prefer fewer hops, then
+        deterministic edge order. Paths never revisit a settled node.
+        """
         if node_id not in self._graph:
-            return []
-        descendants = nx.descendants(self._graph, node_id)
-        return [self._graph.nodes[item] for item in sorted(descendants)]
+            return {}
+        serial = count()
+        queue: list[tuple[int, int, int, str, tuple[DependencyEdge, ...]]] = [
+            (0, 0, next(serial), node_id, ())
+        ]
+        paths: dict[str, tuple[DependencyEdge, ...]] = {}
+        while queue:
+            weakness, length, _, target, path = heappop(queue)
+            if target in paths:
+                continue
+            paths[target] = path
+            incoming = [
+                DependencyEdge.model_validate(data)
+                for _, _, data in self._graph.in_edges(target, data=True)
+            ]
+            for edge in sorted(incoming, key=lambda e: e.model_dump_json()):
+                if edge.source_id in paths:
+                    continue
+                rank = max(weakness, _STRENGTH[edge.certainty])
+                heappush(queue, (rank, length + 1, next(serial), edge.source_id, (*path, edge)))
+        del paths[node_id]
+        return paths
+
+    def impacted_by(self, node_id: str) -> list[dict[str, object]]:
+        return [self._graph.nodes[item] for item in sorted(self.impact_paths(node_id))]
 
     def to_dict(self) -> dict[str, object]:
         return nx.node_link_data(self._graph, edges="edges")
