@@ -148,10 +148,23 @@ def _embedded(ref: SymbolReference) -> list[SymbolReference]:
         postgres_object_id(schema, name, quoted=(sq, nq)).rsplit("/", 1)[0] if schema else None
     )
     table_name = postgres_identifier(name, quoted=nq)
+    alias = table.args.get("alias")
+    if isinstance(alias, exp.TableAlias) and alias.args.get("columns"):
+        return []
+    alias_name, alias_quoted = (
+        identifier(alias.this) if isinstance(alias, exp.TableAlias) else (name, nq)
+    )
+    visible_name = postgres_identifier(alias_name, quoted=alias_quoted)
     targets = [(table_name, "table")]
     for c in stmt.expressions:
         column, cq = identifier(c.this)
-        if not column or c.db or c.catalog or (c.table and c.table != table.alias_or_name):
+        qualifier, quoted = identifier(c.args.get("table"))
+        if (
+            not column
+            or c.db
+            or c.catalog
+            or (qualifier and postgres_identifier(qualifier, quoted=quoted) != visible_name)
+        ):
             return []
         targets.append((postgres_identifier(column, quoted=cq), "column"))
     # This rule attests to literal syntax, not the runtime type of the cursor.
@@ -187,6 +200,10 @@ def _candidates(
             return index.relations(ref.symbol, "pg", ref.namespace_hint)
         if kind == "column":
             if ref.namespace_hint:
+                relation_name = unquote(ref.namespace_hint.rsplit("/", 1)[-1])
+                relations = index.relations(relation_name, "pg", ref.namespace_hint)
+                if len(relations) != 1:
+                    return relations
                 return index.columns(ref.symbol, ref.namespace_hint)
             tables = [r for r in peers if r.expected_types == ["table"]]
             # Scope information does not survive an arbitrary multi-relation adapter query.
@@ -211,7 +228,19 @@ def _candidates(
             n for dialect in ("pg", "oracle") for n in _qualified(index, ref.symbol, kind, dialect)
         ]
     if rule in {"python.import", "python.from_import"}:
-        return _project(index.python.get(ref.symbol, []), evidence.file)
+        symbol = ref.symbol
+        if symbol.startswith("."):
+            level = len(symbol) - len(symbol.lstrip("."))
+            module = unquote(ref.source_id.removeprefix("py://").partition(":")[0])
+            package = (
+                module.split(".")
+                if PurePosixPath(evidence.file).name == "__init__.py"
+                else module.split(".")[:-1]
+            )
+            if level > len(package):
+                return []
+            symbol = ".".join([*package[: len(package) - level + 1], symbol[level:]])
+        return _project(index.python.get(symbol, []), evidence.file)
     if rule == "openapi.ref":
         name = (
             ref.symbol.removeprefix("#/components/schemas/").replace("~1", "/").replace("~0", "~")

@@ -183,5 +183,7 @@ class HistoryIndex:
         if row is None:
             return None
         payload = str(row[0])
-        _validate_payload(report_id, payload)
+        report = _validate_payload(report_id, payload)
+        if report.repository_id != repository_id(self.reader):
+            raise HistoryError("History report belongs to a different repository")
         return payload

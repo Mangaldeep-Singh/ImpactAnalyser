@@ -7,6 +7,7 @@ from typing import Literal
 
 import yaml
 from sqlglot import exp
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 
 from impactanalyser.core.certainty import path_certainty, path_confidence
 from impactanalyser.core.graph import DependencyGraph
@@ -55,6 +56,7 @@ def _signatures(snapshot: SourceSnapshot) -> dict[tuple[str, str], str]:
             for _, _, stmt in sql_statements(source, "postgres"):
                 if not isinstance(stmt, exp.Create):
                     continue
+                stmt = normalize_identifiers(stmt, dialect="postgres")
                 target = stmt.this
                 table = target.this if isinstance(target, exp.Schema) else target
                 if not isinstance(table, exp.Table):
@@ -161,12 +163,42 @@ def compare_sources(
 
     # Rebind HEAD observations with *only* absent definitions restored as candidates.
     # This supplies a witness for dangling references. A base-only consumer can never survive.
-    ghosts = [before[k] for k in changes if k not in after and "#source=" not in k]
+    replaced_namespaces = {
+        key.rsplit("/", 1)[0]
+        for key, node in after.items()
+        if node.node_type in {"table", "view"} and key not in before
+    }
+    ghosts = [
+        before[k]
+        for k in changes
+        if k not in after
+        and "#source=" not in k
+        and (
+            before[k].node_type != "column" or k.rsplit("/column/", 1)[0] not in replaced_namespaces
+        )
+    ]
     replay = link_adapters((*head.results, AdapterResult(nodes=ghosts))) if ghosts else head.linked
+    base_ids = {
+        (str(n.metadata["canonical_id"]), renames.get(n.source_file, n.source_file)): n.id
+        for n in base.linked.nodes
+    }
+    ghost_ids = {n.id for n in ghosts}
+    head_ids = {
+        n.id: base_ids.get((str(n.metadata["canonical_id"]), n.source_file))
+        if n.id not in ghost_ids
+        else n.id
+        for n in replay.nodes
+    }
     head_edges: dict[tuple[str, str, str], list[DependencyEdge]] = defaultdict(list)
     for edge in replay.edges:
-        if edge.relationship not in {"contains", "defines"}:
-            head_edges[_edge_key(edge)].append(edge)
+        source_id, target_id = head_ids[edge.source_id], head_ids[edge.target_id]
+        if (
+            source_id
+            and target_id
+            and edge.source_id not in ghost_ids
+            and edge.relationship not in {"contains", "defines"}
+        ):
+            head_edges[(source_id, target_id, edge.relationship)].append(edge)
     graph = DependencyGraph()
     for node in base.linked.nodes:
         graph.add_node(node)
@@ -178,19 +210,17 @@ def compare_sources(
             for e in head_edges.get(_edge_key(edge), [])
             if e.evidence[0].file == renames.get(old_file, old_file)
         ]
-        if not matches:
-            continue
-        witness = matches[0]
-        pair = [edge, witness]
-        joint = edge.model_copy(
-            update={
-                "certainty": path_certainty(pair),
-                "confidence": path_confidence(pair),
-                "evidence": edge.evidence + witness.evidence,
-            }
-        )
-        graph.add_edge(joint)
-        witnesses[joint.model_dump_json()] = pair
+        for witness in matches:
+            pair = [edge, witness]
+            joint = edge.model_copy(
+                update={
+                    "certainty": path_certainty(pair),
+                    "confidence": path_confidence(pair),
+                    "evidence": edge.evidence + witness.evidence,
+                }
+            )
+            graph.add_edge(joint)
+            witnesses[joint.model_dump_json()] = pair
     findings: list[dict[str, object]] = []
     for key, change in sorted(changes.items()):
         target = before[key]

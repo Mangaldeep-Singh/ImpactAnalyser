@@ -25,8 +25,9 @@ class DependencyGraph:
     def impact_paths(self, node_id: str) -> dict[str, tuple[DependencyEdge, ...]]:
         """Return one strongest evidenced path per consumer, nearest hop first.
 
-        Minimax traversal settles each node once. Ties prefer fewer hops, then
-        deterministic edge order. Paths never revisit a settled node.
+        Minimax traversal settles each node once. Queue ties favor shorter
+        candidates among the paths explored, followed by deterministic edge order.
+        Paths never revisit a settled node.
         """
         if node_id not in self._graph:
             return {}

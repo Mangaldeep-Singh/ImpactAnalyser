@@ -50,6 +50,49 @@ def test_report_roundtrip_and_version(repository, tmp_path):
     )
     store.save_report(report_id, payload, 10)
     assert store.load_report(report_id, 9) == payload
+    valid_evidence = {
+        "revision": "base",
+        "file": "schema.sql",
+        "line": 2,
+        "snippet": "id text",
+        "rule_id": "schema.declaration",
+    }
+    finding = {
+        "rule_id": "test",
+        "target_id": "pg://public/t/column/id",
+        "consumer_id": "py://app:load",
+        "certainty": "confirmed",
+        "confidence": 1,
+        "evidence": [valid_evidence, {**valid_evidence, "revision": "head"}],
+    }
+    for invalid in (
+        {},
+        {**finding, "certainty": "certain"},
+        {**finding, "confidence": 2},
+        {**finding, "evidence": [valid_evidence, valid_evidence]},
+        {**finding, "evidence": [{**valid_evidence, "end_line": 1}, finding["evidence"][1]]},
+        {
+            **finding,
+            "evidence": [
+                {**valid_evidence, "evidence_kind": "history"},
+                finding["evidence"][1],
+            ],
+        },
+    ):
+        corrupt = json.dumps({**json.loads(payload), "findings": [invalid]})
+        with pytest.raises(HistoryError, match="Invalid history report envelope"):
+            store.save_report(report_id, corrupt, 10)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE reports SET payload=? WHERE report_id=?", (corrupt, report_id))
+        with pytest.raises(HistoryError, match="Invalid history report envelope"):
+            store.load_report(report_id, 9)
+    with closing(sqlite3.connect(path)) as db, db:
+        foreign = json.dumps({**json.loads(payload), "repository_id": "another-repository"})
+        db.execute("UPDATE reports SET payload=? WHERE report_id=?", (foreign, report_id))
+    with pytest.raises(HistoryError, match="belongs to a different repository"):
+        store.load_report(report_id, 9)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE reports SET payload=? WHERE report_id=?", (payload, report_id))
     assert store.load_report(report_id, 10) is None
     with pytest.raises(HistoryError, match="Invalid history report envelope"):
         store.save_report(

@@ -4,7 +4,9 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from impactanalyser.core.models import Certainty
 
 
 class HistoryRecord(BaseModel):
@@ -63,6 +65,38 @@ class Diagnostic(HistoryRecord):
     certainty: Literal["unknown"] = "unknown"
 
 
+class SourceFindingEvidence(HistoryRecord):
+    revision: Literal["base", "head"]
+    file: str = Field(min_length=1)
+    line: int = Field(ge=1)
+    end_line: int | None = Field(default=None, ge=1)
+    snippet: str
+    rule_id: str = Field(min_length=1)
+    adapter: str | None = Field(default=None, min_length=1)
+    certainty: Certainty | None = None
+
+    @model_validator(mode="after")
+    def validate_span(self) -> "SourceFindingEvidence":
+        if self.end_line is not None and self.end_line < self.line:
+            raise ValueError("Evidence end line precedes its start")
+        return self
+
+
+class ImpactFinding(HistoryRecord):
+    rule_id: str = Field(min_length=1)
+    target_id: str = Field(min_length=1)
+    consumer_id: str = Field(min_length=1)
+    certainty: Certainty
+    confidence: float = Field(ge=0, le=1)
+    evidence: list[SourceFindingEvidence] = Field(min_length=2)
+
+    @model_validator(mode="after")
+    def validate_revisions(self) -> "ImpactFinding":
+        if {item.revision for item in self.evidence} != {"base", "head"}:
+            raise ValueError("Impact findings require evidence from both revisions")
+        return self
+
+
 class CompareReport(Comparison):
     schema_version: Literal["1.0"] = "1.0"
     evidence_kind: Literal["history"] = "history"
@@ -70,6 +104,6 @@ class CompareReport(Comparison):
     repository_id: str
     created_at: datetime
     coverage: Literal["complete", "partial"]
-    findings: list[dict[str, object]]
+    findings: list[ImpactFinding]
     diagnostics: list[Diagnostic]
     files: list[FileDelta] = []

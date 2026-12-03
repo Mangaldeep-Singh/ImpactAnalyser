@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from conftest import git
@@ -6,7 +7,46 @@ from typer.testing import CliRunner
 
 from impactanalyser.cli.main import app
 from impactanalyser.history.git_reader import GitReader
+from impactanalyser.history.impact import compare_sources
 from impactanalyser.history.index import HistoryIndex
+from impactanalyser.history.snapshot import SourceSnapshot
+from impactanalyser.linking.resolver import link_adapters
+from impactanalyser.scanners.python.adapter import analyze_python
+from impactanalyser.scanners.sql.postgres import analyze_postgres
+
+
+def sql_snapshot(schema, *, duplicate=False):
+    file = Path("apps/a/src/m.py")
+    query = 'def f(cur):\n    cur.execute("SELECT id FROM public.t")'
+    results = (analyze_postgres(schema, "schema.sql"), analyze_python(query, file))
+    if duplicate:
+        results += (analyze_python("def f(): pass", Path("apps/b/src/m.py")),)
+    return SourceSnapshot(link_adapters(results), results, (), {"schema.sql": schema})
+
+
+@pytest.mark.parametrize("duplicate_at_base", [False, True])
+def test_surviving_consumer_matches_when_occurrence_count_changes(duplicate_at_base):
+    base = sql_snapshot("CREATE TABLE public.t (id text, key int)", duplicate=duplicate_at_base)
+    head = sql_snapshot("CREATE TABLE public.t (key int)", duplicate=not duplicate_at_base)
+    (finding,), _ = compare_sources(base, head)
+    assert finding["target_id"] == "pg://public/t/column/id"
+    assert str(finding["consumer_id"]).split("#")[0] == "py://m:f"
+    assert finding["certainty"] == "confirmed"
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "CREATE TABLE PUBLIC.T (ID TEXT)",
+        "CREATE TABLE public.replacement (id text);"
+        "CREATE VIEW public.t AS SELECT id FROM public.replacement",
+    ],
+)
+def test_equivalent_spelling_or_replacement_relation_does_not_break_query(head):
+    findings, _ = compare_sources(
+        sql_snapshot("CREATE TABLE public.t (id TEXT)"), sql_snapshot(head)
+    )
+    assert findings == []
 
 
 @pytest.mark.parametrize("case", ["drop", "rename", "add", "ambiguous", "oracle", "fixed", "bad"])

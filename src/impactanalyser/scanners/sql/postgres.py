@@ -49,6 +49,9 @@ def analyze_postgres(source: str, file: str) -> AdapterResult:
             )
             continue
         declared, owner = _declaration(out, owner, stmt, line)
+        if any(alias.args.get("columns") for alias in stmt.find_all(exp.TableAlias)):
+            out.unknown(line, "postgres.column_aliases", "Column alias list needs lineage analysis")
+            continue
         try:
             cte_uses = {
                 id(table)
@@ -104,7 +107,14 @@ def analyze_postgres(source: str, file: str) -> AdapterResult:
                             "postgres.insert_column",
                             namespace,
                         )
-        for column in stmt.find_all(exp.Column):
+        columns = list(stmt.find_all(exp.Column))
+        if columns and (
+            any(stmt.find_all(exp.CTE, exp.Subquery))
+            or sum(1 for _ in stmt.find_all(exp.Select)) > 1
+        ):
+            out.unknown(line, "postgres.column_scope", "Nested query columns need lineage analysis")
+            continue
+        for column in columns:
             name, quoted = identifier(column.this)
             if name:
                 qualifier, qualifier_q = identifier(column.args.get("table"))
