@@ -16,6 +16,7 @@ from impactanalyser.history.impact import compare_sources
 from impactanalyser.history.index import HistoryIndex, repository_id
 from impactanalyser.history.models import BlameLine, Diagnostic, FileDelta, Revision
 from impactanalyser.history.snapshot import read_snapshot
+from impactanalyser.history.source_query import query_symbol
 
 app = typer.Typer(no_args_is_help=True, help="Inspect local Git history.")
 
@@ -197,9 +198,21 @@ def query(
     if since is not None and until is not None and since >= until:
         raise typer.BadParameter("--since must be earlier than --until")
     with _errors():
-        if symbol is not None:
-            raise HistoryError("Canonical symbol queries require source analysis")
         reader = GitReader(repo)
+        if symbol is not None:
+            typer.echo(
+                query_symbol(
+                    reader,
+                    ref,
+                    symbol,
+                    index=index,
+                    path=path,
+                    since=since,
+                    until=until,
+                    as_json=format == Format.json,
+                )
+            )
+            return
         if index is not None:
             store = HistoryIndex(index, reader)
             tip, _, complete = store.refresh(ref)

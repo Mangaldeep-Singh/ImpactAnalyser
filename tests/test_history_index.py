@@ -155,7 +155,9 @@ def test_history_cli(repository, tmp_path):
     assert cold.exit_code == warm.exit_code == 0
     assert json.loads(cold.stdout) == json.loads(warm.stdout)
     assert json.loads(cold.stdout)["change_frequency"] == {"old.txt": 2}
-    assert invoke("query", "--symbol", "py://example:load").exit_code == 1
+    symbols = invoke("query", "--symbol", "py://example:load")
+    assert symbols.exit_code == 0, symbols.output
+    assert json.loads(symbols.stdout)["occurrences"] == []
     assert invoke("query", "--since", "2020-01-02", "--until", "2020-01-01").exit_code == 2
     assert invoke("compare", "missing").exit_code == 1
     assert invoke("commit", "HEAD", "--parents", "bad").exit_code == 2

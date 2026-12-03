@@ -5,11 +5,15 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.models import CompareReport, FileDelta
+
+if TYPE_CHECKING:
+    from impactanalyser.history.source_query import SymbolHistory
 
 _VERSION = 1
 _FINGERPRINT = "raw-diff-v1-all-parents"
@@ -154,6 +158,22 @@ class HistoryIndex:
             raise HistoryError("History report belongs to a different repository")
         with closing(self._connect()) as db, db:
             db.execute("INSERT INTO reports VALUES (?,?,?)", (report_id, expires_at, payload))
+
+    def symbol_history(
+        self,
+        ref: str,
+        symbol: str,
+        *,
+        path: str | None = None,
+        since: float | None = None,
+        until: float | None = None,
+    ) -> "SymbolHistory":
+        """Materialize source-derived records for this ref and read one consistent generation."""
+        from impactanalyser.history.source_query import indexed_history
+
+        tip, _, complete = self.refresh(ref)
+        with closing(self._connect()) as db, db:
+            return indexed_history(self.reader, db, ref, tip, complete, symbol, path, since, until)
 
     def load_report(self, report_id: str, now: int) -> str | None:
         with closing(self._connect(read_only=True)) as db:
