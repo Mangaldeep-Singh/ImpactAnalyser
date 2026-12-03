@@ -49,3 +49,15 @@ Post-review verification on Windows returned `41 passed, 1 skipped in 32.12s` fo
 Stage 9 completed after round-trip, quoted identifier and evidence checks. Implemented isolated Python, OpenAPI, PostgreSQL, Oracle and migration adapters in 38c666d, 741e528 and 8e82b13. Review fix 89d5fc5 rejects conflicting IR identities and unsupported certainty, preserves reference qualifiers and lexical ownership, corrects OpenAPI locations and categories, masks Oracle alternative quotes and distinguishes migration constraints and downgrade operations. Stage 10 remains in progress pending broader rule and multi-app coverage. Integrated linking and impact output remain downstream.
 
 Post-review Windows run: pytest `74 passed, 1 skipped in 33.24s`, Ruff `All checks passed!`, mypy `Success: no issues found in 24 source files`. The native symlink test skipped with WinError 1314. The junction test passed.
+
+## 2026-12-03 — Wave 2B / adapter acceptance, linking, impact and source history
+
+Fixture commit 4816622 verified all five adapters in a synthetic monorepo. Commit 1d8f841 added dialect-aware linking, scoped Python occurrences and explicit ambiguity. Commit c940d69 added reverse impact traversal and revision comparison. Commit 9325078 added indexed symbol occurrences, dependency lifecycle events and component change frequency.
+
+The independent reviewer identified incorrect table evidence when declarations shared a line. The review ended at the session usage limit. Fix cc18677 matches the declaration by canonical table ID, includes source snippets in coverage diagnostics, rejects unsupported PostgreSQL qualification and verifies a simple Oracle view-to-synonym chain.
+
+The four demo cases passed. Stage 10 completed within the documented extraction subset. Stages 8, 11 and 12 remain in progress. The history index still needs release retention and representative-scale verification. Linking and impact need the remainder of independent review. Broader alteration and SQL binding cases remain outside the verified subset.
+
+A two-commit Windows smoke measurement against one synthetic schema returned identical occurrence and frequency results cold and warm: 2.788 seconds cold and 1.170 seconds warm. This was one run per condition.
+
+Final Windows checks: `.venv/Scripts/python.exe -m pytest -v -rs` returned `94 passed, 1 skipped in 111.38s (0:01:51)`. Native symlink creation skipped with WinError 1314 and the junction test passed. `.venv/Scripts/python.exe -m ruff check src tests` returned `All checks passed!`. `.venv/Scripts/mypy.exe src/impactanalyser` returned `Success: no issues found in 27 source files`.

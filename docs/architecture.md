@@ -1,6 +1,6 @@
 # Architecture
 
-The target is an offline Python analysis pipeline. Inventory and Git history run through their own CLI commands. Source adapters emit versioned IR as standalone library APIs. The remaining arrows describe intended integration.
+The target is an offline Python analysis pipeline. Inventory and Git history run through their own CLI commands. History comparison reads raw Git blobs, dispatches isolated source adapters, links observations, and compares incoming dependency paths. The orchestration, planning, verification, API and dashboard paths remain planned.
 
 ```mermaid
 flowchart LR
@@ -18,31 +18,31 @@ flowchart LR
 | Component | Responsibility and interface | Inspection evidence and maturity |
 |---|---|---|
 | Repository inventory | Local path and exclusions → sorted, versioned InventoryReport with failures and skips | Committed inventory CLI; stationary checkout assumption |
-| Git intelligence | Revision pair → parent-relative file changes and provenance | Local reader, CLI and SQLite file-history index run. Source-backed dependency events remain pending. |
+| Git intelligence | Revision pair → parent-relative file changes and provenance | Local reader, CLI and SQLite file-history index run. Symbol queries return revision-scoped source occurrences and parent-relative dependency events. |
 | Python adapter | Source → definitions, imports, ORM observations, literal SQL and HTTP references | Shared qualified-ID extractor and isolated `analyze_python`. |
 | PostgreSQL | SQL → DDL declarations and DML references | `analyze_postgres` parses supported SQL and retains qualification hints. |
 | Oracle | PL/SQL declarations and anchors → nodes and unresolved references | `analyze_oracle` extracts a conservative lexical and DDL subset and reports coverage boundaries. |
-| OpenAPI | JSON/YAML → operation nodes, schemas and properties | `analyze_openapi` emits source observations. Semantic comparison remains pending. |
+| OpenAPI | JSON/YAML → operation nodes, schemas and properties | `analyze_openapi` emits source observations. Comparison detects structural changes to existing operations and removed operations. |
 | Migration adapter | Alembic AST and Flyway/Liquibase SQL or YAML → operation observations | Local target and action extraction records lexical upgrade/downgrade phase for Alembic. |
 | Canonical IR | Adapters → Pydantic nodes, edges, references and boundaries | `AdapterResult` v1 validates evidence, local endpoints, duplicate IDs and certainty bounds. |
-| Symbol resolution | Combined nodes and references → edges and unresolved references | Standalone resolver filters by name, expected type and namespace prefix. Global case folding requires reconciliation with dialect-aware identity |
-| Dependency graph | Nodes and edges → reachable nodes | NetworkX MultiDiGraph and sorted descendants exist. Verify impact direction when integrating reference edges |
-| Impact and risk | Change set plus graph → affected consumers with evidence paths and risk findings | Certainty helpers exist; integrated risk rules and change-to-impact pipeline planned |
+| Symbol resolution | Combined nodes and references → edges and unresolved references | Combined adapter snapshots use dialect identities, source occurrences and application scope, retaining ambiguous candidates as diagnostics. |
+| Dependency graph | Nodes and edges → reachable nodes | NetworkX MultiDiGraph traverses incoming consumer-to-target edges and selects deterministic paths using weakest-hop certainty. |
+| Impact and risk | Change set plus graph → affected consumers with evidence paths and risk findings | Revision comparison checks supported PostgreSQL and OpenAPI declarations and surviving head references. A rename can surface the removed identity. Dynamic SQL and unresolved names produce partial coverage. |
 | Agent orchestrator | Structured findings → bounded interpretations | Planned; model suggestions cannot create confirmed graph edges |
 | Migration planner and verification | Findings → staged recommendations → claims checked against evidence and test results | Planned runtime components. Repository skills provide development guidance only |
-| CLI | Local inputs → text or JSON | Inventory and local history comparison commands run. Integrated source impact remains pending. |
+| CLI | Local inputs → text or JSON | Inventory and local history comparison commands run. History comparison returns source impact and can persist its report with an explicit index path outside the checkout. |
 | FastAPI and Streamlit | Validated requests → common reports → dashboard views | Framework dependencies declared; service and dashboard planned |
 | SQLite metadata and analysis history | Private store outside scanned checkout | Local history and report persistence run. The broader history index remains proposed. |
 
 [Accepted decisions](architecture_decisions.md) specify dialect-aware canonical IDs, isolated adapters, a separate linker and structured evidence (file, line, snippet, rule ID where applicable). Keep ambiguous references unresolved. An inferred or unknown hop limits the certainty of its entire path; confidence is a separate bounded measure. [Feasibility](feasibility-study.md) records parser boundaries. The read-only boundary excludes production connections, migration execution and writes into scanned repositories.
 
-The [Day-30 MVP design trace and interface contracts](day-30-mvp.md) follow one removed PostgreSQL column to a surviving Python query, specify the direction of impact traversal, and carry one example report unchanged through SQLite and HTTP retrieval. The owner accepted these design gates for the MVP on 2026-12-01; runtime integration is pending.
+The [Day-30 MVP design trace and interface contracts](day-30-mvp.md) follow one removed PostgreSQL column to a surviving Python query, specify the direction of impact traversal, and carry one example report unchanged through SQLite and HTTP retrieval. The owner accepted these design gates for the MVP on 2026-12-01; the four CLI scenarios have runtime fixture coverage. HTTP retrieval remains planned.
 
 ## Adapter coverage
 
 | Adapter | Fixture-backed extraction | Limits |
 |---|---|---|
-| Python | Scoped definitions/imports, SQLAlchemy table, column and ForeignKey declarations, literal SQL, HTTP calls and route declarations | Computed arguments and SQL name binding remain unresolved. |
+| Python | Scoped definitions/imports, SQLAlchemy table, column and ForeignKey declarations, literal SQL, HTTP calls and route declarations | Binding covers simple single-relation literal SELECTs. Computed arguments and more complex SQL remain unresolved. |
 | OpenAPI | OpenAPI 3.0/3.1 operation IDs, schemas, properties and schema reference pointers | Structural checks are partial. External and non-schema references and webhooks receive coverage diagnostics. |
 | PostgreSQL | CREATE TABLE, ALTER TABLE column declarations, CREATE VIEW, SELECT, INSERT, UPDATE, DELETE, CTEs and joins | Search paths, aliases and derived-column lineage still require binding. |
 | Oracle | Qualified declarations, quoted columns, package member names, synonyms, triggers, anchored declarations and database links | Package bodies, overloads, indirect dependencies and dynamic SQL require further analysis. |

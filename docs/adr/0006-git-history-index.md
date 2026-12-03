@@ -4,7 +4,7 @@ Date: 2026-11-30
 
 Status: Proposed
 
-The local implementation indexes commits and parent-relative file diffs with ref checkpoints and stores expiring comparison reports. The broader proposal remains open pending source-backed dependency indexing and release-level retention and performance verification.
+The local implementation indexes commits and parent-relative file diffs with ref checkpoints and stores expiring comparison reports. The implementation also caches linked snapshots by source generation and commit, and compares each child with its available parents for symbol queries. Each event retains the source evidence on its respective revision. Incomplete comparisons suppress lifecycle claims. The decision remains Proposed pending release-level retention and representative-scale performance verification.
 
 ## Context and problem
 
