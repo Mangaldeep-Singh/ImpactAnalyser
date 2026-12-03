@@ -61,3 +61,26 @@ The four demo cases passed. Stage 10 completed within the documented extraction 
 A two-commit Windows smoke measurement against one synthetic schema returned identical occurrence and frequency results cold and warm: 2.788 seconds cold and 1.170 seconds warm. This was one run per condition.
 
 Final Windows checks: `.venv/Scripts/python.exe -m pytest -v -rs` returned `94 passed, 1 skipped in 111.38s (0:01:51)`. Native symlink creation skipped with WinError 1314 and the junction test passed. `.venv/Scripts/python.exe -m ruff check src tests` returned `All checks passed!`. `.venv/Scripts/mypy.exe src/impactanalyser` returned `Success: no issues found in 27 source files`.
+
+## 2026-12-03 — Wave 2B / independent review closeout
+
+One read-only reviewer completed the range `b48cb82..9d98a11d194a00f9efb2d800213456805f13490a`. Review used source inspection and focused reproduction probes. Git file deltas and blame remained separate from dependency edges. Indexed dependency events retain source evidence for each available comparison side.
+
+| Finding | Disposition and regression |
+|---|---|
+| PostgreSQL alias case was compared as raw text. Column alias lists could falsely bind to physical columns. | Fold unquoted aliases independently from quoted qualifiers. Preserve an unresolved boundary for column alias lists. Tested in `test_linked_snapshot.py`. |
+| Replacing a table with a same-name view could restore obsolete columns during head replay. | Require a unique relation for a qualified column and suppress replay of obsolete columns in a replacement namespace. Tested in `test_revision_impact.py`. |
+| A new or removed application collision could hide a surviving consumer. | Match canonical identity and file occurrence across revisions, accounting for Git-observed renames. Test collisions appearing and disappearing in `test_revision_impact.py`. |
+| SQLite accepted arbitrary finding dictionaries. | Validate certainty, confidence and source spans on save and load. Require base and head evidence and reject history-shaped evidence in findings. Verify repository identity on read. Tested in `test_history_index.py`. |
+| A CTE output could falsely bind to an underlying table column. | Keep table observations and report nested column lineage as unknown. Tested in `test_linked_snapshot.py`. |
+| Unquoted identifier spelling alone triggered alteration findings. | Normalize PostgreSQL identifiers before structural comparison, preserving quoted case. Tested in `test_revision_impact.py`. |
+| Relative Python imports failed to resolve within the package. | Resolve package-relative names using the source module, with guards for imports above the package root. Tested in `test_linked_snapshot.py`. |
+| The graph may select a longer witness among equally certain complete paths. | Non-blocking. Clarified the deterministic minimax witness contract. Globally shortest equal-certainty paths are deferred. |
+
+The source cache generation advances because linker semantics changed. Stage 12 retains the Stage 8 acceptance dependency, including the open index retention and representative-scale checks.
+
+Fix commit `35d457398cbdb37dd9cf9a4c12b74a8a4958717d` passed the following Windows checks. Stage 11 completed.
+
+- `.venv/Scripts/python.exe -m pytest -v -rs` → `105 passed, 1 skipped in 112.64s (0:01:52)`. Native symlink creation skipped with WinError 1314. The Windows junction test passed.
+- `.venv/Scripts/python.exe -m ruff check src tests` → `All checks passed!`
+- `.venv/Scripts/mypy.exe src/impactanalyser` → `Success: no issues found in 27 source files`
