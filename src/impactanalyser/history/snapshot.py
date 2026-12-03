@@ -28,7 +28,8 @@ def _analyze(source: str, name: str) -> AdapterResult | None:
     suffix = path.suffix.lower()
     framework = migration(path, source)
     if framework:
-        return analyze_migration(source, name, framework)
+        dialect = "oracle" if "oracle" in (p.lower() for p in path.parts[:-1]) else "postgres"
+        return analyze_migration(source, name, framework, dialect)
     if suffix == ".py":
         return analyze_python(source, path)
     if suffix in {".pks", ".pkb", ".pls"} or (

@@ -1,0 +1,123 @@
+"""Conservative source evidence for forward DDL operations and nullable additions."""
+
+from sqlglot import exp
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
+
+from impactanalyser.core.models import Certainty, DependencyNode
+from impactanalyser.core.sql_source import line_at, sql_statements
+from impactanalyser.history.models import Diagnostic, FileDelta, SourceFindingEvidence
+from impactanalyser.history.snapshot import SourceSnapshot
+
+
+def safe_additions(
+    base: SourceSnapshot, head: SourceSnapshot, files: list[FileDelta]
+) -> list[SourceFindingEvidence]:
+    """Prove a narrow additive edit by removing appended columns and comparing full DDL."""
+    proof: list[SourceFindingEvidence] = []
+    for delta in files:
+        path = delta.new_path
+        if delta.kind != "M" or not path or path not in head.sources or path not in base.sources:
+            return []
+        dialects = {
+            n.evidence[0].adapter
+            for n in head.linked.nodes
+            if n.source_file == path and n.node_type == "table"
+        }
+        if dialects not in ({"postgres"}, {"oracle"}):
+            return []
+        dialect = str(dialects.pop())
+        old = list(sql_statements(base.sources[path], dialect))
+        new = list(sql_statements(head.sources[path], dialect))
+        if len(old) != len(new):
+            return []
+        for (_, _, left), (line, _, right) in zip(old, new, strict=True):
+            if left is None or right is None:
+                return []
+            left = normalize_identifiers(left, dialect=dialect)
+            right = normalize_identifiers(right, dialect=dialect)
+            if left == right:
+                continue
+            if not (
+                isinstance(left, exp.Create)
+                and isinstance(right, exp.Create)
+                and left.args.get("kind") == right.args.get("kind") == "TABLE"
+                and isinstance(left.this, exp.Schema)
+                and isinstance(right.this, exp.Schema)
+            ):
+                return []
+            count = len(left.this.expressions)
+            additions = right.this.expressions[count:]
+            if not additions:
+                return []
+            right.this.set("expressions", right.this.expressions[:count])
+            if left != right:
+                return []
+            names = {col.name for col in left.this.expressions if isinstance(col, exp.ColumnDef)}
+            for col in additions:
+                if not isinstance(col, exp.ColumnDef) or col.constraints or col.name in names:
+                    return []
+                names.add(col.name)
+                at = line_at(col, line)
+                proof.append(
+                    SourceFindingEvidence(
+                        revision="head",
+                        file=path,
+                        line=at,
+                        snippet=head.sources[path].splitlines()[at - 1][:500],
+                        rule_id="schema.append_nullable_column",
+                        adapter=dialect,
+                        certainty=Certainty.CONFIRMED,
+                    )
+                )
+    return proof
+
+
+def migration_changes(
+    base: SourceSnapshot,
+    head: SourceSnapshot,
+    renames: dict[str, str],
+    definitions: dict[str, DependencyNode],
+) -> tuple[dict[str, DependencyNode], list[Diagnostic]]:
+    """Compare newly introduced forward migration intent with known source definitions."""
+    prior = {renames.get(path, path): source for path, source in base.sources.items()}
+    changes = {}
+    issues = []
+    for node in head.linked.nodes:
+        if node.node_type != "migration_operation" or node.metadata.get("phase") == "downgrade":
+            continue
+        file = node.source_file
+        if prior.get(file) == head.sources[file]:
+            continue
+        operation = node.metadata["operation"]
+        if operation not in {
+            "drop_column",
+            "rename_column",
+            "alter_column",
+            "drop_table",
+            "rename_table",
+            "drop_view",
+            "replace_view",
+            "alter_view",
+            "rename_view",
+        }:
+            continue
+        key = node.metadata.get("target_id")
+        if (
+            file not in prior
+            and key in definitions
+            and node.metadata.get("phase") in {"upgrade", "forward"}
+        ):
+            changes[key] = node
+        else:
+            evidence = node.evidence[0]
+            issues.append(
+                Diagnostic(
+                    rule_id="migration.unverified_change",
+                    revision="head",
+                    file=file,
+                    line=evidence.line,
+                    snippet=evidence.snippet,
+                    reason="Edited migration, uncertain phase or unavailable target",
+                )
+            )
+    return changes, issues

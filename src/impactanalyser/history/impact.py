@@ -11,9 +11,16 @@ from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 
 from impactanalyser.core.certainty import path_certainty, path_confidence
 from impactanalyser.core.graph import DependencyGraph
-from impactanalyser.core.identifiers import api_operation_id, postgres_column_id, postgres_object_id
+from impactanalyser.core.identifiers import (
+    api_operation_id,
+    oracle_column_id,
+    oracle_object_id,
+    postgres_column_id,
+    postgres_object_id,
+)
 from impactanalyser.core.models import AdapterResult, DependencyEdge, DependencyNode
 from impactanalyser.core.sql_source import identifier, relation, sql_statements
+from impactanalyser.history.alterations import migration_changes
 from impactanalyser.history.models import Diagnostic
 from impactanalyser.history.snapshot import SourceSnapshot
 from impactanalyser.linking.resolver import link_adapters
@@ -52,11 +59,14 @@ def _signatures(snapshot: SourceSnapshot) -> dict[tuple[str, str], str]:
         by_file[node.source_file].append(node)
     for file, source in snapshot.sources.items():
         nodes = by_file[file]
-        if any(n.id.startswith("pg://") for n in nodes):
-            for _, _, stmt in sql_statements(source, "postgres"):
+        dialect = "oracle" if any(n.evidence[0].adapter == "oracle" for n in nodes) else "postgres"
+        if any(n.node_type in {"table", "view"} for n in nodes):
+            column_id = oracle_column_id if dialect == "oracle" else postgres_column_id
+            object_id = oracle_object_id if dialect == "oracle" else postgres_object_id
+            for _, _, stmt in sql_statements(source, dialect):
                 if not isinstance(stmt, exp.Create):
                     continue
-                stmt = normalize_identifiers(stmt, dialect="postgres")
+                stmt = normalize_identifiers(stmt, dialect=dialect)
                 target = stmt.this
                 table = target.this if isinstance(target, exp.Schema) else target
                 if not isinstance(table, exp.Table):
@@ -69,15 +79,15 @@ def _signatures(snapshot: SourceSnapshot) -> dict[tuple[str, str], str]:
                     for elem in target.expressions:
                         if isinstance(elem, exp.ColumnDef):
                             col, cq = identifier(elem.this)
-                            key = postgres_column_id(schema, name, col, quoted=(sq, nq, cq))
-                            contracts[(key, file)] = elem.sql(dialect="postgres", comments=False)
+                            key = column_id(schema, name, col, quoted=(sq, nq, cq))
+                            contracts[(key, file)] = elem.sql(dialect=dialect, comments=False)
                         else:
-                            constraints.append(elem.sql(dialect="postgres", comments=False))
-                    key = postgres_object_id(schema, name, quoted=(sq, nq))
+                            constraints.append(elem.sql(dialect=dialect, comments=False))
+                    key = object_id(schema, name, quoted=(sq, nq))
                     contracts[(key, file)] = repr(sorted(constraints))
                 elif stmt.args.get("kind") == "VIEW":
-                    key = postgres_object_id(schema, name, object_type="view", quoted=(sq, nq))
-                    contracts[(key, file)] = stmt.sql(dialect="postgres", comments=False)
+                    key = object_id(schema, name, object_type="view", quoted=(sq, nq))
+                    contracts[(key, file)] = stmt.sql(dialect=dialect, comments=False)
         if any(n.evidence[0].adapter == "openapi" for n in nodes):
             # Node marks bound the original operation even for compact JSON and multiline YAML.
             doc = yaml.compose(source, Loader=yaml.SafeLoader)
@@ -160,6 +170,10 @@ def compare_sources(
             if signature in base_contracts and other in head_contracts:
                 if base_contracts[signature] != head_contracts[other]:
                     changes[key] = "altered"
+
+    migration_nodes, migration_issues = migration_changes(base, head, renames, before)
+    for key, operation in migration_nodes.items():
+        changes.setdefault(key, "planned_" + operation.metadata["operation"])
 
     # Rebind HEAD observations with *only* absent definitions restored as candidates.
     # This supplies a witness for dangling references. A base-only consumer can never survive.
@@ -262,6 +276,16 @@ def compare_sources(
                         dict(revision=revision, **e.model_dump(exclude_none=True))
                         for e in observation.evidence
                     )
+            certainty = path_certainty(list(path)).value
+            confidence = path_confidence(list(path))
+            if change.startswith("planned_"):
+                operation = migration_nodes[key]
+                evidence.append(
+                    dict(revision="head", **operation.evidence[0].model_dump(exclude_none=True))
+                )
+                if certainty == "confirmed":
+                    certainty = "inferred"
+                confidence = min(0.5, confidence)
             rule = (
                 "PG_REMOVED_COLUMN_READ"
                 if change == "removed" and key.startswith("pg://") and target.node_type == "column"
@@ -272,8 +296,8 @@ def compare_sources(
                     rule_id=rule,
                     target_id=key,
                     consumer_id=consumer,
-                    certainty=path_certainty(list(path)).value,
-                    confidence=path_confidence(list(path)),
+                    certainty=certainty,
+                    confidence=confidence,
                     evidence=evidence,
                 )
             )
@@ -289,4 +313,4 @@ def compare_sources(
     issues = _issues(base, "base") + _issues(
         replace(head, linked=replace(head.linked, diagnostics=diagnostics)), "head"
     )
-    return findings, issues
+    return findings, issues + migration_issues

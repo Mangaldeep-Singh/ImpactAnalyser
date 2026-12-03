@@ -11,10 +11,17 @@ from uuid import uuid4
 import typer
 from pydantic import BaseModel
 
+from impactanalyser.history.alterations import safe_additions
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.impact import compare_sources
 from impactanalyser.history.index import HistoryIndex, repository_id
-from impactanalyser.history.models import BlameLine, Diagnostic, FileDelta, Revision
+from impactanalyser.history.models import (
+    BlameLine,
+    Diagnostic,
+    FileDelta,
+    Revision,
+    SourceFindingEvidence,
+)
 from impactanalyser.history.snapshot import read_snapshot
 from impactanalyser.history.source_query import query_symbol
 
@@ -50,6 +57,7 @@ class Report(BaseModel):
     merge_base_sha: str | None = None
     comparison_policy: str | None = None
     findings: list[dict[str, object]] | None = None
+    safe_additions: list[SourceFindingEvidence] | None = None
     change_frequency: dict[str, int] | None = None
 
     def as_json(self, *, indent: int | None = None) -> str:
@@ -104,11 +112,9 @@ def compare(
         renames = {
             d.old_path: d.new_path for d in files if d.kind == "R" and d.old_path and d.new_path
         }
-        findings, issues = compare_sources(
-            read_snapshot(reader, resolved.merge_base_sha),
-            read_snapshot(reader, resolved.head_sha),
-            renames,
-        )
+        base_snapshot = read_snapshot(reader, resolved.merge_base_sha)
+        head_snapshot = read_snapshot(reader, resolved.head_sha)
+        findings, issues = compare_sources(base_snapshot, head_snapshot, renames)
         now = datetime.now(UTC)
         report = Report(
             **resolved.model_dump(),
@@ -117,6 +123,9 @@ def compare(
             created_at=now,
             repository_id=repository_id(reader),
             findings=findings,
+            safe_additions=safe_additions(base_snapshot, head_snapshot, files)
+            if not findings and not issues
+            else [],
             coverage="partial" if issues else "complete",
             diagnostics=issues,
         )

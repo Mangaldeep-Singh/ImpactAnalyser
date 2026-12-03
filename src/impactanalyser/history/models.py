@@ -107,3 +107,4 @@ class CompareReport(Comparison):
     findings: list[ImpactFinding]
     diagnostics: list[Diagnostic]
     files: list[FileDelta] = []
+    safe_additions: list[SourceFindingEvidence] = []

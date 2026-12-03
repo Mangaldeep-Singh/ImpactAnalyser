@@ -6,6 +6,12 @@ import re
 import yaml
 from sqlglot import exp
 
+from impactanalyser.core.identifiers import (
+    oracle_column_id,
+    oracle_object_id,
+    postgres_column_id,
+    postgres_object_id,
+)
 from impactanalyser.core.models import AdapterResult
 from impactanalyser.core.observations import Observations
 from impactanalyser.core.sql_source import line_at, sql_statements
@@ -30,10 +36,39 @@ _LIQUIBASE = {
     "dropColumn": "drop_column",
     "renameColumn": "rename_column",
     "modifyDataType": "alter_column",
+    "addNotNullConstraint": "alter_column",
+    "dropNotNullConstraint": "alter_column",
     "createView": "create_view",
     "dropView": "drop_view",
     "renameView": "rename_view",
 }
+
+
+def _target_id(
+    dialect: str,
+    kind: str,
+    schema: str,
+    name: str,
+    column: str = "",
+    *,
+    quoted: tuple[bool, bool, bool] = (False, False, False),
+) -> str | None:
+    if not schema or not name:
+        return None
+    if "column" in kind:
+        if not column:
+            return None
+        make_column = oracle_column_id if dialect == "oracle" else postgres_column_id
+        return make_column(schema, name, column, quoted=quoted)
+    make_object = oracle_object_id if dialect == "oracle" else postgres_object_id
+    return make_object(
+        schema,
+        name,
+        object_type="view" if "view" in kind else "table",
+        quoted=(quoted[0], quoted[1]),
+    )
+
+
 _SQL_ACTIONS = {
     exp.ColumnDef: "add_column",
     exp.AlterColumn: "alter_column",
@@ -136,7 +171,20 @@ def _alembic(out: Observations, owner: str, dialect: str) -> None:
                     details[field.arg] = _literal(field.value)
             if any(not value for value in details.values()):
                 out.unknown(node.lineno, "migration.target_unknown", "Dynamic migration detail")
-            _record(out, owner, name, _literal(first), node.lineno, **details)
+            col = str(details.get("column") or "")
+            schema = str(details.get("schema") or "")
+            target = _literal(first)
+            details["target_id"] = _target_id(
+                dialect,
+                name,
+                schema,
+                target,
+                col,
+                quoted=(schema != schema.lower(), target != target.lower(), col != col.lower()),
+            )
+            if name == "alter_column" and "new_column_name" in details:
+                name = "rename_column"
+            _record(out, owner, name, target, node.lineno, **details)
         else:
             out.unknown(node.lineno, "migration.alembic_unsupported", "Unsupported Alembic op")
 
@@ -219,13 +267,24 @@ def _liquibase(out: Observations, owner: str, dialect: str) -> None:
                         _field(_items(_items(entry).get("column")), "name")
                         for entry in _sequence(fields.get("columns"))
                     ]
+                    operation = _LIQUIBASE[name]
+                    if name == "createView" and _field(fields, "replaceIfExists").lower() == "true":
+                        operation = "replace_view"
                     _record(
                         out,
                         owner,
-                        _LIQUIBASE[name],
+                        operation,
                         target,
                         line,
                         **details,
+                        phase="forward",
+                        target_id=_target_id(
+                            dialect,
+                            operation,
+                            details.get("schemaName", ""),
+                            target,
+                            details.get("oldColumnName", details.get("columnName", "")),
+                        ),
                         columns=[c for c in columns if c],
                     )
                 else:
@@ -248,6 +307,10 @@ def _sql(
             target = stmt.this.this if isinstance(stmt.this, exp.Schema) else stmt.this
             kind = str(stmt.args.get("kind", "")).lower()
             if isinstance(target, exp.Table) and kind in {"table", "view"}:
+                schema_id = target.args.get("db")
+                schema_q = bool(schema_id and schema_id.args.get("quoted"))
+                table_q = bool(target.this.args.get("quoted"))
+                schema = "" if target.catalog else target.db
                 if isinstance(stmt, exp.Alter):
                     for action in stmt.args.get("actions", []):
                         name = _SQL_ACTIONS.get(type(action))
@@ -257,6 +320,13 @@ def _sql(
                         if name:
                             if kind == "view" and name == "rename_table":
                                 name = "rename_view"
+                            ident = action.this
+                            if isinstance(ident, exp.Column):
+                                ident = ident.this
+                            column = ident.name if isinstance(ident, exp.Identifier) else ""
+                            column_q = bool(
+                                isinstance(ident, exp.Identifier) and ident.args.get("quoted")
+                            )
                             _record(
                                 out,
                                 owner,
@@ -265,6 +335,14 @@ def _sql(
                                 action_line,
                                 change_sql=action.sql(dialect=dialect),
                                 phase=phase,
+                                target_id=_target_id(
+                                    dialect,
+                                    name,
+                                    schema,
+                                    target.name,
+                                    column,
+                                    quoted=(schema_q, table_q, column_q),
+                                ),
                             )
                         else:
                             out.unknown(
@@ -283,6 +361,13 @@ def _sql(
                         target.sql(dialect=dialect),
                         at,
                         phase=phase,
+                        target_id=_target_id(
+                            dialect,
+                            f"{action}_{kind}",
+                            schema,
+                            target.name,
+                            quoted=(schema_q, table_q, False),
+                        ),
                     )
                 continue
         out.unknown(at, "migration.sql_unsupported", "SQL is malformed or outside supported DDL")
