@@ -131,6 +131,7 @@ def _issues(snap: SourceSnapshot, side: Literal["base", "head"]) -> list[Diagnos
         issues.append(
             Diagnostic(
                 rule_id=f"link.{diag.reason}",
+                source_rule_id=ref.evidence[0].rule_id,
                 reason=reason,
                 revision=side,
                 file=ref.evidence[0].file,

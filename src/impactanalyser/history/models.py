@@ -57,6 +57,7 @@ class BlameLine(HistoryRecord):
 
 class Diagnostic(HistoryRecord):
     rule_id: str
+    source_rule_id: str | None = None
     reason: str
     revision: Literal["base", "head"] | None = None
     file: str | None = None

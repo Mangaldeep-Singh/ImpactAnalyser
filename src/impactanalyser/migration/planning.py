@@ -48,6 +48,7 @@ class Check(HistoryRecord):
     name: str
     status: Literal["passed", "failed", "manual", "pending"]
     detail: str
+    evidence_id: str | None = None
 
 
 class VerificationReport(HistoryRecord):
@@ -111,6 +112,7 @@ def _additive_proof(report: CompareReport) -> bool:
             and diagnostic.file in changed_paths
             and not (
                 diagnostic.rule_id == "link.unresolved"
+                and diagnostic.source_rule_id == "migration.target"
                 and (diagnostic.file, diagnostic.line) in proof_locations
             )
             for diagnostic in report.diagnostics
@@ -203,7 +205,12 @@ def verify_migration(
     ]
     if valid:
         checks.extend(
-            Check(name="preflight.manual_review", status="manual", detail=gate.reason)
+            Check(
+                name="preflight.manual_review",
+                status="manual",
+                detail=gate.reason,
+                evidence_id=gate.evidence_id,
+            )
             for gate in plan.manual_gates
         )
         structural = _observe(report, plan, observed)
@@ -238,13 +245,13 @@ def _observe(report: CompareReport, plan: MigrationPlan, observed: CompareReport
         or observed.merge_base_sha != report.merge_base_sha
     ):
         return Check(name=name, status="failed", detail="Observed report has unrelated provenance.")
-    if observed.coverage != "complete" or observed.diagnostics:
-        return Check(
-            name=name, status="manual", detail="Observed coverage leaves unresolved evidence."
-        )
     if observed.findings:
         return Check(
             name=name, status="failed", detail="Observed source still has impact findings."
+        )
+    if observed.coverage != "complete" or observed.diagnostics:
+        return Check(
+            name=name, status="manual", detail="Observed coverage leaves unresolved evidence."
         )
     if observed.report_id == report.report_id:
         return Check(name=name, status="pending", detail="Supply a fresh comparison report.")

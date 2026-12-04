@@ -131,6 +131,7 @@ def test_added_migration_with_safe_proof_retains_unrelated_manual_gates():
                 Diagnostic(rule_id="link.ambiguous", reason="Target ambiguous", file="query.sql"),
                 Diagnostic(
                     rule_id="link.unresolved",
+                    source_rule_id="migration.target",
                     reason="Unresolved migration reference",
                     revision="head",
                     file="schema.sql",
@@ -144,6 +145,14 @@ def test_added_migration_with_safe_proof_retains_unrelated_manual_gates():
     assert plan.advisory_finding_ids == ()
     assert {gate.evidence_id for gate in plan.manual_gates} >= {"/diagnostics/0", "/diagnostics/1"}
     assert verify_migration(report, plan).status == "manual_review"
+    assert {check.evidence_id for check in verify_migration(report, plan).checks} >= {
+        "/diagnostics/0",
+        "/diagnostics/1",
+    }
+    unrelated = report.diagnostics[-1].model_copy(update={"source_rule_id": "link.literal_select"})
+    assert plan_migration(report.model_copy(update={"diagnostics": [unrelated]})).strategy == (
+        "review"
+    )
     extra = report.files[0].model_copy(update={"new_path": "another.sql"})
     assert plan_migration(report.model_copy(update={"files": [*report.files, extra]})).strategy == (
         "review"
@@ -152,6 +161,14 @@ def test_added_migration_with_safe_proof_retains_unrelated_manual_gates():
     assert plan_migration(report.model_copy(update={"diagnostics": [ambiguous]})).strategy == (
         "review"
     )
+
+
+def test_partial_observation_with_surviving_break_fails_verification():
+    report = make_report(breaking=True)
+    observed = make_report(breaking=True, unknown=True).model_copy(
+        update={"report_id": UUID(int=8)}
+    )
+    assert verify_migration(report, plan_migration(report), observed).status == "failed"
 
 
 def test_cli_summarize_plan_verify_formats_and_exit_codes(tmp_path):

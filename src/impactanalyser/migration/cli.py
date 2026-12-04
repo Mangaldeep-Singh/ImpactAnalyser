@@ -97,6 +97,7 @@ def verify(
     else:
         typer.echo(f"Verification: {result.status}")
         for check in result.checks:
-            typer.echo(f"{check.status} {check.name}: {check.detail}")
+            citation = f" ({check.evidence_id})" if check.evidence_id else ""
+            typer.echo(f"{check.status} {check.name}: {check.detail}{citation}")
     if result.status == "failed":
         raise typer.Exit(1)
