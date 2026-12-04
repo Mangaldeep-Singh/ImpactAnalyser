@@ -17,6 +17,49 @@ def safe_additions(
     proof: list[SourceFindingEvidence] = []
     for delta in files:
         path = delta.new_path
+        if delta.kind == "A" and path:
+            operations = [
+                node
+                for node in head.linked.nodes
+                if node.source_file == path
+                and node.node_type == "migration_operation"
+                and node.metadata.get("phase") != "downgrade"
+            ]
+            if (
+                not operations
+                or any(
+                    node.metadata["operation"] != "add_column"
+                    or not node.metadata.get("nullable_addition")
+                    or not node.metadata.get("target_id")
+                    or not any(
+                        base_node.id
+                        == node.metadata["target_id"].partition("/column/")[0] + "/table"
+                        for base_node in base.linked.nodes
+                    )
+                    or any(
+                        base_node.id == node.metadata["target_id"]
+                        for base_node in base.linked.nodes
+                    )
+                    for node in operations
+                )
+                or any(boundary.evidence[0].file == path for boundary in head.linked.boundaries)
+            ):
+                return []
+            proof.extend(
+                SourceFindingEvidence(
+                    revision="head",
+                    file=path,
+                    line=node.source_line or 1,
+                    snippet=node.evidence[0].snippet or "",
+                    rule_id="schema.append_nullable_column",
+                    adapter="oracle"
+                    if node.metadata["target_id"].startswith("oracle://")
+                    else "postgres",
+                    certainty=Certainty.CONFIRMED,
+                )
+                for node in operations
+            )
+            continue
         if delta.kind != "M" or not path or path not in head.sources or path not in base.sources:
             return []
         dialects = {

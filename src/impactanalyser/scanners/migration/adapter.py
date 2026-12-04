@@ -2,6 +2,7 @@
 
 import ast
 import re
+from pathlib import PurePosixPath
 
 import yaml
 from sqlglot import exp
@@ -80,11 +81,19 @@ _SQL_ACTIONS = {
 _ORACLE_IDENTIFIER = r'"(?:[^"]|"")+"|[A-Za-z][A-Za-z0-9_$#]*'
 _ORACLE_MODIFY = re.compile(
     rf"ALTER\s+TABLE\s+(?P<schema>{_ORACLE_IDENTIFIER})\s*\.\s*"
-    rf"(?P<table>{_ORACLE_IDENTIFIER})\s+MODIFY\s*\(\s*"
-    rf"(?P<column>{_ORACLE_IDENTIFIER})\s+"
+    rf"(?P<table>{_ORACLE_IDENTIFIER})\s+MODIFY\s*\((?P<columns>.+)\)",
+    re.I | re.S,
+)
+_ORACLE_MODIFY_COLUMN = re.compile(
+    rf"\s*(?P<column>{_ORACLE_IDENTIFIER})\s+"
     r"(?:(?:VARCHAR2|NVARCHAR2|NUMBER|CHAR|NCHAR|DATE|INTEGER)"
     r"(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*(?:BYTE|CHAR)?\s*\))?"
-    r"(?:\s+(?:NOT\s+)?NULL)?|(?:NOT\s+)?NULL)\s*\)",
+    r"(?:\s+(?:NOT\s+)?NULL)?|(?:NOT\s+)?NULL)\s*(?P<separator>,|$)",
+    re.I,
+)
+_ORACLE_SYNONYM = re.compile(
+    rf"CREATE\s+(?:OR\s+REPLACE\s+)?SYNONYM\s+{_ORACLE_IDENTIFIER}\s*\.\s*"
+    rf"{_ORACLE_IDENTIFIER}\s+FOR\s+{_ORACLE_IDENTIFIER}\s*\.\s*{_ORACLE_IDENTIFIER}",
     re.I,
 )
 
@@ -94,11 +103,13 @@ def analyze_migration(
     file: str,
     framework: str,
     dialect: str = "postgres",
+    *,
+    available_files: frozenset[str] = frozenset(),
 ) -> AdapterResult:
     out = Observations(f"migration.{framework}", file, source)
     owner = out.node(f"migration://{framework}/{file}", file, "migration", 1, "migration.file")
     if framework == "liquibase" and file.lower().endswith((".yaml", ".yml")):
-        _liquibase(out, owner, dialect)
+        _liquibase(out, owner, dialect, available_files)
     elif dialect not in {"postgres", "oracle"}:
         out.unknown(1, "migration.dialect", "Unsupported SQL dialect")
     elif framework == "alembic":
@@ -171,6 +182,27 @@ def _alembic(out: Observations, owner: str, dialect: str) -> None:
         elif name in _ALEMBIC:
             details: dict[str, object] = {"phase": phase}
             second = node.args[1] if len(node.args) > 1 else None
+            if name in {"create_table", "add_column"}:
+                columns = node.args[1:] if name == "create_table" else node.args[1:2]
+                details["columns"] = [
+                    (_literal(arg.args[0]), arg.lineno)
+                    for arg in columns
+                    if isinstance(arg, ast.Call)
+                    and arg.args
+                    and isinstance(arg.func, ast.Attribute)
+                    and arg.func.attr == "Column"
+                    and _literal(arg.args[0])
+                ]
+                if name == "add_column" and isinstance(second, ast.Call):
+                    details["nullable_addition"] = (
+                        all(
+                            kw.arg == "nullable"
+                            and isinstance(kw.value, ast.Constant)
+                            and kw.value.value is True
+                            for kw in second.keywords
+                        )
+                        and len(second.args) == 2
+                    )
             if name == "add_column" and isinstance(second, ast.Call) and second.args:
                 details["column"] = _literal(second.args[0])
             elif name in {"drop_column", "alter_column"}:
@@ -180,7 +212,7 @@ def _alembic(out: Observations, owner: str, dialect: str) -> None:
             for field in node.keywords:
                 if field.arg in {"schema", "new_column_name"}:
                     details[field.arg] = _literal(field.value)
-            if any(not value for value in details.values()):
+            if any(value == "" for value in details.values()):
                 out.unknown(node.lineno, "migration.target_unknown", "Dynamic migration detail")
             col = str(details.get("column") or "")
             schema = str(details.get("schema") or "")
@@ -196,6 +228,14 @@ def _alembic(out: Observations, owner: str, dialect: str) -> None:
             )
             if name == "alter_column" and "new_column_name" in details:
                 name = "rename_column"
+            if name in {"rename_column", "rename_table", "rename_view"}:
+                replacement = str(details.get("new_column_name") or details.get("new_name") or "")
+                if re.fullmatch(r"[a-z_][a-z0-9_]*", replacement):
+                    details["replacement_id"] = (
+                        _target_id(dialect, name, schema, target, replacement)
+                        if name == "rename_column"
+                        else _target_id(dialect, name, schema, replacement)
+                    )
             _record(out, owner, name, target, node.lineno, **details)
         else:
             out.unknown(node.lineno, "migration.alembic_unsupported", "Unsupported Alembic op")
@@ -218,7 +258,7 @@ def _field(mapping: dict[str, yaml.Node], name: str) -> str:
     return value.value if isinstance(value, yaml.ScalarNode) else ""
 
 
-def _liquibase(out: Observations, owner: str, dialect: str) -> None:
+def _liquibase(out: Observations, owner: str, dialect: str, available: frozenset[str]) -> None:
     try:
         root = yaml.compose(out.source, Loader=yaml.SafeLoader)
     except (yaml.YAMLError, RecursionError) as exc:
@@ -230,6 +270,21 @@ def _liquibase(out: Observations, owner: str, dialect: str) -> None:
         out.unknown(1, "migration.liquibase_shape", "Expected databaseChangeLog sequence")
         return
     for item in changes.value:
+        inclusion = _items(_items(item).get("include"))
+        if inclusion:
+            included = _field(inclusion, "file")
+            path = PurePosixPath(included)
+            if _field(inclusion, "relativeToChangelogFile").lower() == "true":
+                path = PurePosixPath(out.file).parent / path
+            if path.as_posix() in available and ".." not in path.parts:
+                _record(out, owner, "include", path.as_posix(), item.start_mark.line + 1)
+            else:
+                out.unknown(
+                    item.start_mark.line + 1,
+                    "migration.include",
+                    "Included changelog is unavailable in this snapshot",
+                )
+            continue
         change_set = _items(_items(item).get("changeSet"))
         dbms = _field(change_set, "dbms").strip().lower()
         selected = {"postgresql": "postgres", "oracle": "oracle"}.get(dbms)
@@ -285,12 +340,17 @@ def _liquibase(out: Observations, owner: str, dialect: str) -> None:
                         if key in fields
                     }
                     columns = [
-                        _field(_items(_items(entry).get("column")), "name")
+                        (_field(_items(column), "name"), column.start_mark.line + 1)
                         for entry in _sequence(fields.get("columns"))
+                        if (column := _items(entry).get("column")) is not None
                     ]
                     operation = _LIQUIBASE[name]
                     if name == "createView" and _field(fields, "replaceIfExists").lower() == "true":
                         operation = "replace_view"
+                    schema = details.get("schemaName", "")
+                    old_column = details.get("oldColumnName", details.get("columnName", ""))
+                    new_column = details.get("newColumnName", "")
+                    renamed = details.get("newTableName", details.get("newViewName", ""))
                     _record(
                         out,
                         owner,
@@ -302,11 +362,16 @@ def _liquibase(out: Observations, owner: str, dialect: str) -> None:
                         target_id=_target_id(
                             effective,
                             operation,
-                            details.get("schemaName", ""),
+                            schema,
                             target,
-                            details.get("oldColumnName", details.get("columnName", "")),
+                            old_column,
                         ),
-                        columns=[c for c in columns if c],
+                        replacement_id=(
+                            _target_id(effective, operation, schema, target, new_column)
+                            if operation == "rename_column"
+                            else _target_id(effective, operation, schema, renamed)
+                        ),
+                        columns=[c for c in columns if c[0]],
                     )
                 else:
                     out.unknown(line, "migration.liquibase_unsupported", "Unsupported change")
@@ -324,25 +389,50 @@ def _sql(
 ) -> None:
     for line, statement, stmt in sql_statements(source, dialect):
         at = offset if anchor else offset + line - 1
-        modify = _ORACLE_MODIFY.fullmatch(statement.strip()) if dialect == "oracle" else None
-        if modify:
-            parts = modify.group("schema", "table", "column")
-            quoted = tuple(part.startswith('"') for part in parts)
-            schema, table, column = (
-                part[1:-1].replace('""', '"') if part.startswith('"') else part for part in parts
-            )
+        if dialect == "oracle" and _ORACLE_SYNONYM.fullmatch(statement.strip()):
             _record(
                 out,
                 owner,
-                "alter_column",
-                table,
+                "create_synonym",
+                statement,
                 at,
                 phase=phase,
-                change_sql=statement,
-                target_id=oracle_column_id(
-                    schema, table, column, quoted=(quoted[0], quoted[1], quoted[2])
-                ),
+                declaration_sql=statement,
+                dialect=dialect,
             )
+            continue
+        modify = _ORACLE_MODIFY.fullmatch(statement.strip()) if dialect == "oracle" else None
+        if modify:
+            columns = modify["columns"].strip()
+            offset_in_columns = 0
+            while field := _ORACLE_MODIFY_COLUMN.match(columns, offset_in_columns):
+                parts = (modify["schema"], modify["table"], field["column"])
+                quoted = tuple(part.startswith('"') for part in parts)
+                schema, table, column = (
+                    part[1:-1].replace('""', '"') if part.startswith('"') else part
+                    for part in parts
+                )
+                _record(
+                    out,
+                    owner,
+                    "alter_column",
+                    table,
+                    at
+                    if anchor
+                    else at
+                    + statement[: modify.start("columns")].count("\n")
+                    + modify["columns"][: field.start("column")].count("\n"),
+                    phase=phase,
+                    change_sql=field[0],
+                    target_id=oracle_column_id(
+                        schema, table, column, quoted=(quoted[0], quoted[1], quoted[2])
+                    ),
+                )
+                offset_in_columns = field.end()
+            if offset_in_columns != len(columns):
+                out.unknown(
+                    at, "migration.alter_unsupported", "Unsupported Oracle MODIFY operation"
+                )
             continue
         if isinstance(stmt, (exp.Create, exp.Drop, exp.Alter)):
             target = stmt.this.this if isinstance(stmt.this, exp.Schema) else stmt.this
@@ -368,6 +458,30 @@ def _sql(
                             column_q = bool(
                                 isinstance(ident, exp.Identifier) and ident.args.get("quoted")
                             )
+                            renamed = (
+                                action.args.get("to") if name == "rename_column" else action.this
+                            )
+                            if isinstance(renamed, exp.Column):
+                                renamed = renamed.this
+                            replacement, replacement_q = (
+                                (renamed.name, bool(renamed.args.get("quoted")))
+                                if isinstance(renamed, exp.Identifier)
+                                else ("", False)
+                            )
+                            replacement_id = None
+                            if replacement and name.startswith("rename_"):
+                                replacement_id = _target_id(
+                                    dialect,
+                                    name,
+                                    schema,
+                                    target.name if name == "rename_column" else replacement,
+                                    replacement if name == "rename_column" else "",
+                                    quoted=(
+                                        schema_q,
+                                        table_q if name == "rename_column" else replacement_q,
+                                        replacement_q,
+                                    ),
+                                )
                             _record(
                                 out,
                                 owner,
@@ -375,7 +489,16 @@ def _sql(
                                 target.sql(dialect=dialect),
                                 action_line,
                                 change_sql=action.sql(dialect=dialect),
+                                new_name=(
+                                    action.args["to"].name
+                                    if isinstance(action, exp.RenameColumn)
+                                    and isinstance(action.args.get("to"), exp.Expression)
+                                    else action.this.name
+                                    if isinstance(action, exp.AlterRename)
+                                    else ""
+                                ),
                                 phase=phase,
+                                replacement_id=replacement_id,
                                 target_id=_target_id(
                                     dialect,
                                     name,
@@ -402,6 +525,8 @@ def _sql(
                         target.sql(dialect=dialect),
                         at,
                         phase=phase,
+                        declaration_sql=statement if action in {"create", "replace"} else "",
+                        dialect=dialect,
                         target_id=_target_id(
                             dialect,
                             f"{action}_{kind}",

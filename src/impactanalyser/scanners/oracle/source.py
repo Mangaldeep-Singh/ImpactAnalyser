@@ -20,7 +20,11 @@ _DECLARE = re.compile(
 )
 _ANCHOR = re.compile(rf"({_NAME}(?:\s*\.\s*(?:{_ID}))?)\s*%(ROWTYPE|TYPE)\b", re.I)
 _LINK = re.compile(rf"@\s*({_NAME})", re.I)
-_DYNAMIC = re.compile(r"\bEXECUTE\s+IMMEDIATE\b|\bDBMS_SQL\b|\|\|", re.I)
+_DYNAMIC = re.compile(
+    r"\bEXECUTE\s+IMMEDIATE\b|\bDBMS_SQL\s*\."
+    r"|\bOPEN\s+\w+\s+FOR\s+(?!SELECT\b|WITH\b)\w+",
+    re.I,
+)
 _SUBPROGRAM = re.compile(rf"\b(PROCEDURE|FUNCTION)\s+({_ID})", re.I)
 _LEX = re.compile(
     r"""\b(?:n?q)'(?:\[[\s\S]*?\]|\{[\s\S]*?\}|\([\s\S]*?\)|<[\s\S]*?>|"""
@@ -114,21 +118,21 @@ def analyze_oracle(source: str, file: str, default_schema: str | None = None) ->
                     )
                     out.link(node, col_id, "contains", at, "oracle.column")
         if kind == "synonym":
-            target = re.match(rf"\s+FOR\s+({_NAME})", masked[match.end() :], re.I)
+            tail = masked[match.end() : _table_end(masked, match.end())]
+            target = re.fullmatch(rf"\s+FOR\s+({_NAME})\s*", tail, re.I)
             if target:
-                out.reference(node, target[1], "table", line, "oracle.synonym")
-            out.unknown(line, "oracle.synonym_indirect", "Synonym target requires metadata")
-        if kind == "view":
-            # A qualified, direct FROM is sufficient to bind a local relation. More
-            # complex expressions retain an explicit coverage boundary.
-            tail = source[match.end() : _table_end(masked, match.end())]
-            simple = re.fullmatch(
-                rf"\s+AS\s+SELECT\s+\*\s+FROM\s+({_NAME})\s*", tail, re.I
-            )
-            if simple and len(_parts(simple[1])) == 2:
-                at = source.count("\n", 0, match.end() + simple.start(1)) + 1
-                out.reference(node, simple[1], "table", at, "oracle.view_relation")
+                certainty = (
+                    Certainty.CONFIRMED if len(_parts(target[1])) == 2 else Certainty.INFERRED
+                )
+                out.reference(node, target[1], "table", line, "oracle.synonym", certainty=certainty)
             else:
+                out.unknown(line, "oracle.synonym_indirect", "Synonym target requires metadata")
+        if kind == "view":
+            tail = source[match.end() : _table_end(masked, match.end())]
+            body = re.match(r"\s+AS\s+", tail, re.I)
+            if not body or not _query(
+                out, node, tail[body.end() :], 1 + source.count("\n", 0, match.end() + body.end())
+            ):
                 out.unknown(line, "oracle.indirect_body", "View body needs further analysis")
         if kind == "trigger":
             out.unknown(line, "oracle.indirect_body", "View or trigger body needs further analysis")
@@ -156,16 +160,23 @@ def analyze_oracle(source: str, file: str, default_schema: str | None = None) ->
             )
             if pattern is _LINK:
                 out.unknown(line, rule, "Remote database link cannot be resolved from source")
-    for match in _DYNAMIC.finditer(keywords):
+    for line in sorted({1 + source.count("\n", 0, m.start()) for m in _DYNAMIC.finditer(keywords)}):
         out.unknown(
-            source.count("\n", 0, match.start()) + 1,
+            line,
             "oracle.dynamic_sql",
             "Dynamic SQL or concatenation target is not statically resolved",
         )
-    if keywords.strip() and (
-        PurePosixPath(file).suffix.lower() in {".pks", ".pkb", ".pls"}
-        or re.search(r"\b(?:PACKAGE|PROCEDURE|FUNCTION|BEGIN|DECLARE|TRIGGER)\b", keywords, re.I)
-        or not _DECLARE.match(masked.lstrip())
+    simple_query = not declarations and _query(out, owner, source, 1)
+    if (
+        keywords.strip()
+        and not simple_query
+        and (
+            PurePosixPath(file).suffix.lower() in {".pks", ".pkb", ".pls"}
+            or re.search(
+                r"\b(?:PACKAGE|PROCEDURE|FUNCTION|BEGIN|DECLARE|TRIGGER)\b", keywords, re.I
+            )
+            or not _DECLARE.match(masked.lstrip())
+        )
     ):
         offset = len(keywords) - len(keywords.lstrip())
         out.unknown(
@@ -173,11 +184,60 @@ def analyze_oracle(source: str, file: str, default_schema: str | None = None) ->
             "oracle.partial_grammar",
             "Body or statements outside the supported Oracle declaration subset",
         )
-    elif keywords.strip():
+    elif keywords.strip() and not simple_query:
         for start, text, _ in sql_statements(source, "oracle"):
             if not _DECLARE.match(_mask(text, quotes=False)):
                 out.unknown(start, "oracle.unsupported_statement", "Unsupported Oracle statement")
     return out.result()
+
+
+def _query(out: Observations, owner: str, source: str, start: int) -> bool:
+    parsed = list(sql_statements(source, "oracle"))
+    if len(parsed) != 1:
+        return False
+    line, _, select = parsed[0]
+    if not isinstance(select, exp.Select):
+        return False
+    if any(select.find_all(exp.CTE, exp.Subquery)):
+        return False
+    offset = start + line - 1
+    aliases: dict[str, list[str]] = {}
+    relations = []
+    for table in select.find_all(exp.Table):
+        if not table.db or table.catalog or "@" in table.sql(dialect="oracle"):
+            continue
+        raw = f"{table.args['db'].sql(dialect='oracle')}.{table.this.sql(dialect='oracle')}"
+        alias = table.args.get("alias")
+        key, quoted = identifier(alias.this if alias else table.this)
+        aliases.setdefault(oracle_identifier(key, quoted=quoted), []).append(raw)
+        relations.append(raw)
+        out.reference(
+            owner,
+            raw,
+            "table",
+            line_at(table, offset),
+            "oracle.view_relation",
+            certainty=Certainty.CONFIRMED,
+        )
+    for col in select.find_all(exp.Column):
+        part, quoted = identifier(col.args.get("table"))
+        choices = aliases.get(oracle_identifier(part, quoted=quoted), []) if part else relations
+        if (
+            len(choices) == 1
+            and not col.catalog
+            and not col.db
+            and isinstance(col.this, exp.Identifier)
+        ):
+            raw = f"{choices[0]}.{col.this.sql(dialect='oracle')}"
+            out.reference(
+                owner,
+                raw,
+                "column",
+                line_at(col, offset),
+                "oracle.view_relation",
+                certainty=Certainty.CONFIRMED,
+            )
+    return bool(relations)
 
 
 def _table_end(masked: str, start: int) -> int:

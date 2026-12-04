@@ -4,8 +4,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from impactanalyser.core.models import AdapterResult
+from impactanalyser.history.dialect import source_dialect
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.models import Diagnostic
+from impactanalyser.history.replay import replay_schema
 from impactanalyser.inventory import EXCLUDED, TYPES, migration
 from impactanalyser.linking.resolver import LinkedSnapshot, link_adapters
 from impactanalyser.scanners.migration.adapter import analyze_migration
@@ -23,19 +25,26 @@ class SourceSnapshot:
     sources: dict[str, str]
 
 
-def _analyze(source: str, name: str) -> AdapterResult | None:
+def _analyze(
+    source: str,
+    name: str,
+    context: dict[str, str] | None = None,
+) -> AdapterResult | None:
     path = Path(name)
     suffix = path.suffix.lower()
     framework = migration(path, source)
+    dialect = (
+        source_dialect(name, source, context or {}, framework)
+        if framework or suffix == ".sql"
+        else "unknown"
+    )
     if framework:
-        dialects = {"oracle", "postgres"}.intersection(p.lower() for p in path.parts[:-1])
-        dialect = next(iter(dialects)) if len(dialects) == 1 else "unknown"
-        return analyze_migration(source, name, framework, dialect)
+        return analyze_migration(
+            source, name, framework, dialect, available_files=frozenset(context or {})
+        )
     if suffix == ".py":
         return analyze_python(source, path)
-    if suffix in {".pks", ".pkb", ".pls"} or (
-        suffix == ".sql" and "oracle" in (p.lower() for p in path.parts[:-1])
-    ):
+    if suffix in {".pks", ".pkb", ".pls"} or (suffix == ".sql" and dialect == "oracle"):
         return analyze_oracle(source, name)
     if suffix == ".sql":
         return analyze_postgres(source, name)
@@ -50,10 +59,13 @@ def read_snapshot(reader: GitReader, sha: str) -> SourceSnapshot:
     items = []
     issues = []
     sources = {}
+    context = {}
     total = 0
     for name, mode, oid, size in reader.tree_files(sha):
         path = Path(name)
-        if EXCLUDED.intersection(path.parts[:-1]) or path.suffix.lower() not in {*TYPES, ".xml"}:
+        if EXCLUDED.intersection(path.parts[:-1]) or (
+            path.suffix.lower() not in {*TYPES, ".xml"} and path.name != "alembic.ini"
+        ):
             continue
         if mode not in {"100644", "100755"} or size > 2_000_000 or total + size > 32_000_000:
             issues.append(
@@ -66,9 +78,20 @@ def read_snapshot(reader: GitReader, sha: str) -> SourceSnapshot:
             continue
         total += size
         try:
-            source = reader.raw_blob(oid).decode("utf-8-sig")
-            result = _analyze(source, name)
+            context[name] = reader.raw_blob(oid).decode("utf-8-sig")
         except (UnicodeError, HistoryError, RecursionError, ValueError) as exc:
+            issues.append(
+                Diagnostic(
+                    rule_id="snapshot.unavailable",
+                    file=name,
+                    reason=f"Source analysis unavailable ({type(exc).__name__})",
+                )
+            )
+            continue
+    for name, source in context.items():
+        try:
+            result = _analyze(source, name, context)
+        except (RecursionError, ValueError) as exc:
             issues.append(
                 Diagnostic(
                     rule_id="snapshot.unavailable",
@@ -82,4 +105,11 @@ def read_snapshot(reader: GitReader, sha: str) -> SourceSnapshot:
             sources[name] = source
     if not items:
         issues.append(Diagnostic(rule_id="snapshot.empty", reason="No supported source artifacts"))
+    else:
+        try:
+            items.append(replay_schema(items, sources))
+        except RecursionError:
+            issues.append(
+                Diagnostic(rule_id="migration.replay", reason="Migration ordering exceeded limit")
+            )
     return SourceSnapshot(link_adapters(items), tuple(items), tuple(issues), sources)
