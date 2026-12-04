@@ -64,20 +64,17 @@ def version_info() -> None:
 def scan_python(
     path: Path,
     repository_root: Annotated[
-        Path | None, typer.Option("--root", help="Repository root (defaults to cwd or file parent)")
+        Path | None,
+        typer.Option("--root", help="Repository root (inferred from the file by default)"),
     ] = None,
 ) -> None:
     """Extract Python class and function definitions from one file."""
     try:
         file = path.resolve()
-        root = (repository_root if repository_root is not None else Path.cwd()).resolve()
+        root = repository_root.resolve() if repository_root is not None else _python_root(file)
         if not file.is_relative_to(root):
-            if repository_root is not None:
-                typer.echo(
-                    f"Cannot scan Python: file is outside the specified root: {path}", err=True
-                )
-                raise typer.Exit(1)
-            root = file.parent
+            typer.echo(f"Cannot scan Python: file is outside the specified root: {path}", err=True)
+            raise typer.Exit(1)
         nodes = scan_python_file(file, root)
     except FileNotFoundError as exc:
         typer.echo(f"Cannot scan Python: file not found: {path}", err=True)
@@ -89,6 +86,16 @@ def scan_python(
         typer.echo(f"Cannot scan Python: syntax error at line {exc.lineno}: {path}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(json.dumps([node.model_dump() for node in nodes], indent=2))
+
+
+def _python_root(file: Path) -> Path:
+    for parent in file.parents:
+        if (parent / ".git").exists() or (parent / "pyproject.toml").is_file():
+            return parent
+        if parent.name == "src" and not (parent / "__init__.py").is_file():
+            return parent.parent
+    cwd = Path.cwd().resolve()
+    return cwd if file.is_relative_to(cwd) else file.parent
 
 
 @app.command()

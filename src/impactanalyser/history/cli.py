@@ -124,7 +124,7 @@ def compare(
             repository_id=repository_id(reader),
             findings=findings,
             safe_additions=safe_additions(base_snapshot, head_snapshot, files)
-            if not findings and not issues
+            if not findings
             else [],
             coverage="partial" if issues else "complete",
             diagnostics=issues,

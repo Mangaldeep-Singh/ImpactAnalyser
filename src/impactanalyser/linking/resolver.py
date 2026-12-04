@@ -1,5 +1,6 @@
 """Resolve adapter observations without changing canonical IDs or source records."""
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from sqlglot import exp
 
 from impactanalyser.core.identifiers import (
     oracle_identifier,
+    oracle_object_id,
     postgres_identifier,
     postgres_object_id,
 )
@@ -21,7 +23,7 @@ from impactanalyser.core.models import (
     SymbolReference,
     UnknownBoundary,
 )
-from impactanalyser.core.sql_source import identifier, relation, sql_statements
+from impactanalyser.core.sql_source import identifier, line_at, relation, sql_statements
 
 
 @dataclass(frozen=True)
@@ -69,12 +71,14 @@ class _Index:
         self.names: dict[str, list[DependencyNode]] = defaultdict(list)
         self.ids: dict[str, list[DependencyNode]] = defaultdict(list)
         self.python: dict[str, list[DependencyNode]] = defaultdict(list)
+        self.python_roots: set[str] = set()
         for n in nodes:
             canonical = _canonical(n)
             self.ids[canonical].append(n)
             self.names[n.name].append(n)
             if canonical.startswith("py://") and n.node_type in {"module", "class", "function"}:
                 module, _, name = unquote(canonical[5:]).partition(":")
+                self.python_roots.add(module.split(".")[0])
                 self.python[module if name == "<module>" else f"{module}.{name}"].append(n)
 
     def relations(self, symbol: str, dialect: str, namespace: str | None) -> list[DependencyNode]:
@@ -127,66 +131,131 @@ def _qualified(index: _Index, raw: str, kind: str, dialect: str) -> list[Depende
     return index.columns(column, _canonical(relations[0]).rsplit("/", 1)[0])
 
 
-def _embedded(ref: SymbolReference) -> list[SymbolReference]:
-    """Expand only a simple single-relation SELECT. Scope and binding are explicit."""
-    parsed = list(sql_statements(ref.symbol, "postgres"))
-    if len(parsed) != 1 or not isinstance(parsed[0][2], exp.Select):
-        return []
-    stmt = parsed[0][2]
-    source = stmt.args.get("from_")
-    if not isinstance(source, exp.From) or not isinstance(source.this, exp.Table):
-        return []
-    table = source.this
-    if table.catalog or any(
-        key not in {"expressions", "from_"} and value for key, value in stmt.args.items()
+_Binding = tuple[str, str | None, exp.Table]
+
+
+def _select(
+    source: str,
+    dialect: str,
+) -> tuple[int, exp.Select, dict[str, _Binding]] | None:
+    parsed = list(sql_statements(source, dialect))
+    if len(parsed) != 1:
+        return None
+    line, _, statement = parsed[0]
+    if not isinstance(statement, exp.Select) or any(
+        statement.find_all(exp.Subquery, exp.CTE, exp.SetOperation)
     ):
-        return []
-    schema, sq, name, nq = relation(table)
-    if not name or not all(isinstance(c, exp.Column) for c in stmt.expressions):
-        return []
-    namespace = (
-        postgres_object_id(schema, name, quoted=(sq, nq)).rsplit("/", 1)[0] if schema else None
-    )
-    table_name = postgres_identifier(name, quoted=nq)
-    alias = table.args.get("alias")
-    if isinstance(alias, exp.TableAlias) and alias.args.get("columns"):
-        return []
-    alias_name, alias_quoted = (
-        identifier(alias.this) if isinstance(alias, exp.TableAlias) else (name, nq)
-    )
-    visible_name = postgres_identifier(alias_name, quoted=alias_quoted)
-    targets = [(table_name, "table")]
-    for c in stmt.expressions:
-        column, cq = identifier(c.this)
-        qualifier, quoted = identifier(c.args.get("table"))
-        if (
-            not column
-            or c.db
-            or c.catalog
-            or (qualifier and postgres_identifier(qualifier, quoted=quoted) != visible_name)
-        ):
-            return []
-        targets.append((postgres_identifier(column, quoted=cq), "column"))
-    # This rule attests to literal syntax, not the runtime type of the cursor.
-    direct = ref.evidence[0].rule_id == "python.embedded_sql" and bool(schema)
-    certainty = Certainty.CONFIRMED if direct else ref.certainty
-    return [
-        ref.model_copy(
-            update={
-                "symbol": symbol,
-                "expected_types": [kind],
-                "qualifier": table_name,
-                "namespace_hint": namespace,
-                "certainty": certainty,
-                "confidence": 1.0 if direct else ref.confidence,
-                "evidence": [
-                    e.model_copy(update={"rule_id": "link.literal_select", "certainty": certainty})
-                    for e in ref.evidence
-                ],
-            }
+        return None
+    tables = list(statement.find_all(exp.Table))
+    if not tables:
+        return None
+    fold = oracle_identifier if dialect == "oracle" else postgres_identifier
+    identifier_for = oracle_object_id if dialect == "oracle" else postgres_object_id
+    bindings: dict[str, _Binding] = {}
+    for table in tables:
+        schema, sq, name, nq = relation(table)
+        if not name or table.catalog or "@" in table.sql():
+            return None
+        namespace = (
+            identifier_for(schema, name, quoted=(sq, nq)).rsplit("/", 1)[0] if schema else None
         )
-        for symbol, kind in targets
+        alias = table.args.get("alias")
+        if isinstance(alias, exp.TableAlias) and alias.args.get("columns"):
+            return None
+        alias_name, aq = identifier(alias.this) if isinstance(alias, exp.TableAlias) else (name, nq)
+        visible = fold(alias_name, quoted=aq)
+        if visible in bindings:
+            return None
+        bindings[visible] = (fold(name, quoted=nq), namespace, table)
+    return line, statement, bindings
+
+
+def _embedded(ref: SymbolReference, index: _Index) -> list[SymbolReference]:
+    """Bind SELECT projections and filters within one explicit table/alias scope."""
+    source = re.sub(r"%\([A-Za-z_][A-Za-z_0-9]*\)s", "?", ref.symbol)
+    pg = _select(source, "postgres")
+    oracle = _select(source, "oracle")
+    candidates = [
+        (dialect, parsed)
+        for dialect, parsed in (("pg", pg), ("oracle", oracle))
+        if parsed is not None
+        and any(
+            namespace is not None and index.relations(name, dialect, namespace)
+            for name, namespace, _ in parsed[2].values()
+        )
     ]
+    if len(candidates) > 1:
+        return []
+    if candidates:
+        dialect, parsed = candidates[0]
+    elif pg is not None:
+        dialect, parsed = "pg", pg
+    else:
+        return []
+    statement_line, statement, bindings = parsed
+    fold = oracle_identifier if dialect == "oracle" else postgres_identifier
+    observations: list[tuple[str, str, str | None, str, exp.Expression]] = [
+        (name, "table", namespace, name, node) for name, namespace, node in bindings.values()
+    ]
+    aliases = {
+        fold(name, quoted=quoted)
+        for projection in statement.expressions
+        if isinstance(projection, exp.Alias)
+        for name, quoted in [identifier(projection.args.get("alias"))]
+    }
+    for column in statement.find_all(exp.Column):
+        name, quoted = identifier(column.this)
+        qualifier, qq = identifier(column.args.get("table"))
+        if not name or column.catalog or column.db:
+            continue
+        if (
+            not qualifier
+            and fold(name, quoted=quoted) in aliases
+            and column.find_ancestor(exp.Order, exp.Group) is not None
+        ):
+            continue
+        visible = fold(qualifier, quoted=qq)
+        if qualifier and visible not in bindings:
+            continue
+        if not qualifier and len(bindings) != 1:
+            continue
+        table, namespace, _ = bindings[visible] if qualifier else next(iter(bindings.values()))
+        observations.append((fold(name, quoted=quoted), "column", namespace, table, column))
+    result = []
+    evidence = ref.evidence[0]
+    lines = ref.symbol.split("\n")
+    for symbol, kind, namespace, qualifier, location in observations:
+        certainty = Certainty.CONFIRMED if namespace is not None else ref.certainty
+        offset = line_at(location, statement_line) - 1
+        # The adapter only supplies a line map for physically contiguous literal text.
+        exact = ref.qualifier == "literal_lines" and 0 <= offset < len(lines)
+        result.append(
+            ref.model_copy(
+                update={
+                    "symbol": symbol,
+                    "expected_types": [kind],
+                    "qualifier": qualifier,
+                    "namespace_hint": namespace,
+                    "certainty": certainty,
+                    "confidence": 1.0 if certainty == Certainty.CONFIRMED else ref.confidence,
+                    "evidence": [
+                        evidence.model_copy(
+                            update={
+                                "line": (evidence.line or 1) + (offset if exact else 0),
+                                "snippet": lines[offset][:500]
+                                if exact and len(lines) > 1
+                                else evidence.snippet,
+                                "rule_id": "link.oracle_select"
+                                if dialect == "oracle"
+                                else "link.literal_select",
+                                "certainty": certainty,
+                            }
+                        )
+                    ],
+                }
+            )
+        )
+    return result
 
 
 def _candidates(
@@ -195,20 +264,22 @@ def _candidates(
     evidence = ref.evidence[0]
     rule = evidence.rule_id
     kind = next(iter(ref.expected_types), "")
-    if rule == "link.literal_select" or evidence.adapter == "postgres":
+    embedded = rule in {"link.literal_select", "link.oracle_select"}
+    if embedded or evidence.adapter == "postgres":
+        dialect = "oracle" if rule == "link.oracle_select" else "pg"
         if kind == "table":
-            return index.relations(ref.symbol, "pg", ref.namespace_hint)
+            return index.relations(ref.symbol, dialect, ref.namespace_hint)
         if kind == "column":
             if ref.namespace_hint:
                 relation_name = unquote(ref.namespace_hint.rsplit("/", 1)[-1])
-                relations = index.relations(relation_name, "pg", ref.namespace_hint)
+                relations = index.relations(relation_name, dialect, ref.namespace_hint)
                 if len(relations) != 1:
                     return relations
                 return index.columns(ref.symbol, ref.namespace_hint)
             tables = [r for r in peers if r.expected_types == ["table"]]
             # Scope information does not survive an arbitrary multi-relation adapter query.
-            if rule == "link.literal_select":
-                relations = index.relations(ref.qualifier or "", "pg", None)
+            if embedded:
+                relations = index.relations(ref.qualifier or "", dialect, None)
             elif len(tables) == 1 and ref.qualifier in (None, tables[0].symbol):
                 relations = index.relations(tables[0].symbol, "pg", tables[0].namespace_hint)
             else:
@@ -265,6 +336,13 @@ def _resolve(
 ) -> None:
     candidates = _candidates(index, ref, peers, remote)
     if len(candidates) != 1 or candidates[0].id == ref.source_id:
+        if (
+            not candidates
+            and ref.evidence[0].rule_id in {"python.import", "python.from_import"}
+            and not ref.symbol.startswith(".")
+            and ref.symbol.split(".")[0] not in index.python_roots
+        ):
+            return
         diagnostics.append(
             LinkDiagnostic(
                 "ambiguous" if len(candidates) > 1 else "unresolved",
@@ -316,12 +394,18 @@ def link_adapters(results: Iterable[AdapterResult]) -> LinkedSnapshot:
             groups[ref.source_id].append(ref)
         for ref in item.references:
             ref_scoped = ref.model_copy(update={"source_id": ids[ref.source_id]})
-            expanded = _embedded(ref_scoped) if ref.expected_types == ["sql_statement"] else []
-            refs.extend((r, groups[ref.source_id], remote) for r in expanded or [ref_scoped])
+            refs.append((ref_scoped, groups[ref.source_id], remote))
     index = _Index(nodes)
     diagnostics: list[LinkDiagnostic] = []
     for ref, peers, remote in refs:
-        _resolve(index, ref, peers, remote, edges, diagnostics)
+        if ref.expected_types == ["sql_statement"]:
+            expanded = _embedded(ref, index)
+            if not expanded:
+                diagnostics.append(LinkDiagnostic("unsupported_sql", ref, ()))
+            for bound in expanded:
+                _resolve(index, bound, peers, remote, edges, diagnostics)
+        else:
+            _resolve(index, ref, peers, remote, edges, diagnostics)
     return LinkedSnapshot(
         tuple(sorted(nodes, key=lambda n: n.id)),
         tuple(sorted(edges, key=lambda e: e.model_dump_json())),

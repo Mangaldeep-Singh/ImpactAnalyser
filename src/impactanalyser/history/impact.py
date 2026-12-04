@@ -121,7 +121,11 @@ def _issues(snap: SourceSnapshot, side: Literal["base", "head"]) -> list[Diagnos
         )
     for diag in snap.linked.diagnostics:
         ref = diag.reference
-        reason = f"{diag.reason}: {ref.symbol}"
+        reason = (
+            "SQL scope or dialect could not be resolved"
+            if diag.reason == "unsupported_sql"
+            else f"{diag.reason}: {ref.symbol}"
+        )
         if diag.candidates:
             reason += " (" + ", ".join(diag.candidates) + ")"
         issues.append(
@@ -173,7 +177,19 @@ def compare_sources(
 
     migration_nodes, migration_issues = migration_changes(base, head, renames, before)
     for key, operation in migration_nodes.items():
-        changes.setdefault(key, "planned_" + operation.metadata["operation"])
+        action = operation.metadata["operation"]
+        # Replay can prove a specific removal even when the original migration
+        # contains unrelated unsupported operations such as index creation.
+        materialized = before[key].evidence[0].rule_id == "migration.schema_declaration"
+        if (
+            materialized
+            and before[key].metadata["canonical_id"] not in present
+            and action
+            in {"drop_column", "rename_column", "drop_table", "rename_table", "drop_view"}
+        ):
+            changes.setdefault(key, "removed")
+        else:
+            changes.setdefault(key, "planned_" + action)
 
     # Rebind HEAD observations with *only* absent definitions restored as candidates.
     # This supplies a witness for dangling references. A base-only consumer can never survive.
@@ -278,11 +294,14 @@ def compare_sources(
                     )
             certainty = path_certainty(list(path)).value
             confidence = path_confidence(list(path))
-            if change.startswith("planned_"):
-                operation = migration_nodes[key]
+            if (witness_operation := migration_nodes.get(key)) is not None:
                 evidence.append(
-                    dict(revision="head", **operation.evidence[0].model_dump(exclude_none=True))
+                    dict(
+                        revision="head",
+                        **witness_operation.evidence[0].model_dump(exclude_none=True),
+                    )
                 )
+            if change.startswith("planned_"):
                 if certainty == "confirmed":
                     certainty = "inferred"
                 confidence = min(0.5, confidence)

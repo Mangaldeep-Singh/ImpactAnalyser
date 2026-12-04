@@ -84,13 +84,12 @@ def test_dialect_quote_and_input_order():
     expected = link_adapters([query, pg, ora])
     pairs = {(e.source_id, e.target_id) for e in expected.edges if e.relationship == "references"}
     assert pairs == {
-        ("py://q:read", "pg://billing/accounts/table"),
-        ("py://q:read", "pg://billing/accounts/column/key"),
         ("pg://billing/extract/view", "pg://billing/accounts/table"),
         ("pg://billing/extract/view", "pg://billing/accounts/column/Key"),
         ("oracle://BILLING/SHORT/synonym", "oracle://BILLING/ACCOUNTS/table"),
         ("oracle://BILLING/SECOND/synonym", "oracle://BILLING/SHORT/synonym"),
     }
+    assert any(d.reference.source_id == "py://q:read" for d in expected.diagnostics)
     assert all(link_adapters(order) == expected for order in permutations([query, pg, ora]))
 
 

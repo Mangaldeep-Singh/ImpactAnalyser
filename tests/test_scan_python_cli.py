@@ -37,6 +37,23 @@ def test_scan_python_inside_cwd_preserves_qualified_id(tmp_path, monkeypatch):
     assert definition["source_file"] == "pkg/example.py"
 
 
+def test_scan_python_infers_nested_src_project_root(tmp_path, monkeypatch):
+    app_root = tmp_path / "repo" / "apps" / "merchant-api"
+    project = app_root / "src" / "merchant_api" / "db"
+    project.mkdir(parents=True)
+    (app_root / "pyproject.toml").touch()
+    source = project / "queries.py"
+    source.write_text("def find(): pass\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(app, ["scan-python", str(source)])
+
+    assert result.exit_code == 0, result.output
+    (definition,) = json.loads(result.stdout)
+    assert definition["id"] == "py://merchant_api.db.queries:find"
+    assert definition["source_file"] == "src/merchant_api/db/queries.py"
+
+
 @pytest.mark.parametrize(
     ("case", "message"),
     [

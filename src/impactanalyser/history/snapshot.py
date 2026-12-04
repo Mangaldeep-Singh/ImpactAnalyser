@@ -1,5 +1,7 @@
 """Read source observations from immutable, unfiltered Git blobs."""
 
+import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +27,23 @@ class SourceSnapshot:
     sources: dict[str, str]
 
 
+def _is_openapi(source: str, path: Path) -> bool:
+    suffix = path.suffix.lower()
+    if suffix not in {".yaml", ".yml", ".json"}:
+        return False
+    if path.stem.lower() in {"openapi", "swagger"}:
+        return True
+    if suffix == ".json":
+        if '"openapi"' not in source:
+            return False
+        try:
+            data = json.loads(source)
+        except (ValueError, RecursionError):
+            return bool(re.match(r'^\s*\{\s*"openapi"\s*:', source))
+        return isinstance(data, dict) and "openapi" in data
+    return bool(re.search(r'(?m)^(?:openapi|["\']openapi["\'])\s*:', source))
+
+
 def _analyze(
     source: str,
     name: str,
@@ -48,9 +67,7 @@ def _analyze(
         return analyze_oracle(source, name)
     if suffix == ".sql":
         return analyze_postgres(source, name)
-    if "openapi" in path.stem.lower() or (
-        suffix in {".yaml", ".yml", ".json"} and "openapi" in source[:4096]
-    ):
+    if _is_openapi(source, path):
         return analyze_openapi(source, name)
     return None
 

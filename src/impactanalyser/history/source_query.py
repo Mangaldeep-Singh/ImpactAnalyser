@@ -17,7 +17,7 @@ from impactanalyser.history.models import HistoryRecord, Revision
 from impactanalyser.history.snapshot import read_snapshot
 
 # Changing adapter, linker, coverage or event semantics requires a new generation.
-_GENERATION = "linked-source-v2"
+_GENERATION = "linked-source-v3"
 
 
 class Occurrence(HistoryRecord):

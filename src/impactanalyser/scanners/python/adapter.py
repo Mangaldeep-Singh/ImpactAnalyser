@@ -34,6 +34,50 @@ def _assignment(node: ast.stmt) -> tuple[str, ast.expr | None]:
     return "", None
 
 
+def _scope_nodes(scope: ast.AST) -> list[ast.AST]:
+    pending = list(ast.iter_child_nodes(scope))
+    result = []
+    while pending:
+        node = pending.pop()
+        result.append(node)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(ast.iter_child_nodes(node))
+    return result
+
+
+def _bindings(
+    scope: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[dict[str, ast.expr], set[str]]:
+    counts: dict[str, int] = {}
+
+    def record(name: str) -> None:
+        counts[name] = counts.get(name, 0) + 1
+
+    for node in _scope_nodes(scope):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            record(node.id)
+        elif isinstance(node, ast.arg):
+            record(node.arg)
+        elif isinstance(node, ast.alias):
+            record(node.asname or node.name.split(".")[0])
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            record(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            for name in node.names:
+                record(name)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchStar, ast.MatchAs)) and node.name:
+            record(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            record(node.rest)
+    bindings = {
+        name: value
+        for stmt in scope.body
+        for name, value in [_assignment(stmt)]
+        if value is not None and _string(value) is not None and counts.get(name) == 1
+    }
+    return bindings, set(counts)
+
+
 def analyze_python(source: str, path: Path, root: Path | None = None) -> AdapterResult:
     out = Observations("python", path.as_posix(), source)
     try:
@@ -51,18 +95,43 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
         )
         out.link(owner, identity, "defines", node.source_line or 1, "python.definition")
         scopes[(node.source_line, node.name)] = identity
-    for statement in tree.body:
-        name, value = _assignment(statement)
+    global_bindings, _ = _bindings(tree)
+    orm_selects = {"sqlalchemy.select"}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == "sqlalchemy" and not stmt.level:
+            orm_selects.update(
+                alias.asname or alias.name for alias in stmt.names if alias.name == "select"
+            )
+        elif isinstance(stmt, ast.Import):
+            orm_selects.update(
+                f"{alias.asname}.select"
+                for alias in stmt.names
+                if alias.name == "sqlalchemy" and alias.asname
+            )
+    nonlocal_names = set()
+    for scope_node in ast.walk(tree):
+        if isinstance(scope_node, ast.Global):
+            for name in scope_node.names:
+                global_bindings.pop(name, None)
+        if isinstance(scope_node, ast.Nonlocal):
+            nonlocal_names.update(scope_node.names)
+    for name, value in global_bindings.items():
         literal = _string(value)
-        if name and literal is not None and (_SQL.match(literal) or name.upper().endswith("_SQL")):
-            line = value.lineno if value is not None else statement.lineno
-            out.reference(owner, literal, "sql_statement", line, "python.sql_constant")
+        if literal is not None and (_SQL.match(literal) or name.upper().endswith("_SQL")):
+            _sql_reference(owner, literal, value, "python.sql_constant", out)
 
-    pending: list[tuple[ast.AST, str]] = [(tree, owner)]
+    pending: list[tuple[ast.AST, str, dict[str, ast.expr]]] = [(tree, owner, global_bindings)]
     while pending:
-        node_ast, scope = pending.pop()
+        node_ast, scope, bindings = pending.pop()
+        outer_bindings = bindings
         if isinstance(node_ast, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             scope = scopes.get((node_ast.lineno, node_ast.name), scope)
+        if isinstance(node_ast, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            local, shadowed = _bindings(node_ast)
+            bindings = {k: v for k, v in bindings.items() if k not in shadowed}
+            bindings.update((k, v) for k, v in local.items() if k not in nonlocal_names)
+        elif isinstance(node_ast, ast.Lambda):
+            bindings = {}
         if isinstance(node_ast, ast.Import):
             for alias in node_ast.names:
                 out.reference(scope, alias.name, "module", node_ast.lineno, "python.import")
@@ -99,12 +168,35 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
                         else:
                             out.unknown(decorator.lineno, "python.route_dynamic", "Dynamic route")
         elif isinstance(node_ast, ast.Call):
-            _call(node_ast, scope, out)
-        pending.extend((child, scope) for child in reversed(list(ast.iter_child_nodes(node_ast))))
+            _call(node_ast, scope, out, bindings, orm_selects)
+        pending.extend(
+            (
+                child,
+                scope,
+                outer_bindings
+                if isinstance(node_ast, ast.ClassDef)
+                and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                else bindings,
+            )
+            for child in reversed(list(ast.iter_child_nodes(node_ast)))
+        )
     return out.result()
 
 
 def _mapping(node: ast.ClassDef, owner: str, out: Observations) -> None:
+    schema = None
+    for statement in node.body:
+        name, value = _assignment(statement)
+        if name != "__table_args__":
+            continue
+        options = value.elts[-1] if isinstance(value, ast.Tuple) and value.elts else value
+        if isinstance(options, ast.Dict):
+            for key, entry in zip(options.keys, options.values, strict=True):
+                if _string(key) == "schema":
+                    schema = _string(entry)
+                    if schema is None:
+                        out.unknown(statement.lineno, "python.orm_schema_dynamic", "Dynamic schema")
+                        return
     for statement in node.body:
         name, value = _assignment(statement)
         if name != "__tablename__":
@@ -113,6 +205,8 @@ def _mapping(node: ast.ClassDef, owner: str, out: Observations) -> None:
         if table is None:
             out.unknown(statement.lineno, "python.orm_table_dynamic", "Dynamic ORM table name")
             return
+        if schema:
+            table = f"{schema}.{table}"
         table_id = out.node(
             f"{owner}.%3Ctable%3E",
             table,
@@ -150,27 +244,72 @@ def _mapping(node: ast.ClassDef, owner: str, out: Observations) -> None:
         return
 
 
-def _call(call: ast.Call, owner: str, out: Observations) -> None:
+def _orm_select(arg: ast.AST | None, selectors: set[str]) -> bool:
+    while isinstance(arg, ast.Call):
+        name = _name(arg.func)
+        if name in selectors:
+            return True
+        if not isinstance(arg.func, ast.Attribute) or arg.func.attr not in {
+            "where",
+            "filter",
+            "filter_by",
+            "order_by",
+            "join",
+            "outerjoin",
+            "limit",
+            "offset",
+            "options",
+            "distinct",
+            "group_by",
+            "having",
+        }:
+            break
+        arg = arg.func.value
+    return False
+
+
+def _sql_reference(owner: str, sql: str, value: ast.expr, rule: str, out: Observations) -> None:
+    # Constant folding and escapes can produce logical lines that differ from physical lines.
+    raw_lines = out.lines[value.lineno - 1 : value.end_lineno]
+    literal_lines = len(raw_lines) == len(sql.split("\n")) and all(
+        literal in raw for literal, raw in zip(sql.split("\n"), raw_lines, strict=True)
+    )
+    out.reference(
+        owner,
+        sql,
+        "sql_statement",
+        value.lineno,
+        rule,
+        qualifier="literal_lines" if literal_lines else None,
+    )
+
+
+def _call(
+    call: ast.Call,
+    owner: str,
+    out: Observations,
+    bindings: dict[str, ast.expr],
+    orm_selects: set[str],
+) -> None:
     name = _name(call.func)
     receiver, _, method = name.rpartition(".")
     arg = call.args[0] if call.args else None
     if name in {"text", "sqlalchemy.text"} or method in {"execute", "executemany"}:
         if isinstance(arg, ast.Call) and _name(arg.func) in {"text", "sqlalchemy.text"}:
             return  # The inner text call reports the query.
+        if method in {"execute", "executemany"} and _orm_select(arg, orm_selects):
+            return
+        if isinstance(arg, ast.Name):
+            assigned = bindings.get(arg.id)
+            if assigned is not None and assigned.lineno <= arg.lineno:
+                arg = assigned
         sql = _string(arg)
         if sql is None and isinstance(arg, ast.Name):
-            # Module constants are observations, not proven bindings at a call site.
             out.unknown(call.lineno, "python.sql_name", "SQL name binding is unresolved")
         elif sql is None:
             out.unknown(call.lineno, "python.sql_dynamic", "SQL expression is not a string literal")
-        else:
-            out.reference(
-                owner,
-                sql,
-                "sql_statement",
-                arg.lineno if arg else call.lineno,
-                "python.embedded_sql",
-            )
+        elif arg is not None:
+            _sql_reference(owner, sql, arg, "python.embedded_sql", out)
     elif receiver in {"requests", "httpx", "client"} and method in _METHODS:
         target = _string(arg)
         try:
