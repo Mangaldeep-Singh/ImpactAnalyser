@@ -84,3 +84,22 @@ Fix commit `35d457398cbdb37dd9cf9a4c12b74a8a4958717d` passed the following Windo
 - `.venv/Scripts/python.exe -m pytest -v -rs` → `105 passed, 1 skipped in 112.64s (0:01:52)`. Native symlink creation skipped with WinError 1314. The Windows junction test passed.
 - `.venv/Scripts/python.exe -m ruff check src tests` → `All checks passed!`
 - `.venv/Scripts/mypy.exe src/impactanalyser` → `Success: no issues found in 27 source files`
+
+## 2026-12-04 — Wave 3 / alteration analysis, runtime synthesis and migration planning
+
+The remote checkpoint was verified at `77de889`. Local Wave 3 incorporates
+`9be3434` for ClearLedger and verification logging. Commits `743a7b1`, `67114fa`
+and `0228e94` implement alteration analysis, bounded runtime synthesis and phased
+migration planning and verification, respectively.
+
+Independent review covered the full Wave 3 implementation through `0228e94`.
+Fix commit `85a469e` includes regressions for direct snapshot ALTERs, dialect selection
+and Oracle MODIFY, and distinguishes fresh source comparison from operational
+verification. Text synthesis now reports certainty, coverage and diagnostic counts.
+Provider transport cancellation remains the responsibility of the trusted provider.
+
+Final logged checks returned `148 passed, 1 skipped in 113.17s (0:01:53)`,
+`All checks passed!`, and `Success: no issues found in 33 source files`.
+ClearLedger inventory passed. Native symlink creation skipped with WinError 1314.
+Stages 12–14 retain their upstream acceptance gates, beginning with Stage 8.
+Complex migration statements and deployment behavior remain outside verified coverage.

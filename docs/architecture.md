@@ -1,6 +1,6 @@
 # Architecture
 
-The target is an offline Python analysis pipeline. Inventory and Git history run through their own CLI commands. History comparison reads raw Git blobs, dispatches isolated source adapters, links observations, and compares incoming dependency paths. The orchestration, planning, verification, API and dashboard paths remain planned.
+The target is an offline Python analysis pipeline. Inventory and Git history run through their own CLI commands. History comparison reads raw Git blobs, dispatches isolated source adapters, links observations, and compares incoming dependency paths. Runtime synthesis, planning and static verification are available through the CLI. The API and dashboard remain planned.
 
 ```mermaid
 flowchart LR
@@ -27,9 +27,9 @@ flowchart LR
 | Canonical IR | Adapters → Pydantic nodes, edges, references and boundaries | `AdapterResult` v1 validates evidence, local endpoints, duplicate IDs and certainty bounds. |
 | Symbol resolution | Combined nodes and references → edges and unresolved references | Combined adapter snapshots use dialect identities, source occurrences and application scope, retaining ambiguous candidates as diagnostics. |
 | Dependency graph | Nodes and edges → reachable nodes | NetworkX MultiDiGraph traverses incoming consumer-to-target edges and selects deterministic paths using weakest-hop certainty. |
-| Impact and risk | Change set plus graph → affected consumers with evidence paths and risk findings | Revision comparison checks supported PostgreSQL and OpenAPI declarations and surviving head references. A rename can surface the removed identity. Dynamic SQL and unresolved names produce partial coverage. |
-| Agent orchestrator | Structured findings → bounded interpretations | Planned; model suggestions cannot create confirmed graph edges |
-| Migration planner and verification | Findings → staged recommendations → claims checked against evidence and test results | Planned runtime components. Repository skills provide development guidance only |
+| Impact and risk | Change set plus graph → affected consumers with evidence paths and risk findings | Revision comparison checks supported PostgreSQL, Oracle and OpenAPI declarations and forward migration intent and surviving head references. A rename can surface the removed identity. Dynamic SQL and unresolved names produce partial coverage. |
+| Agent orchestrator | Structured findings → bounded interpretations | Three runtime specialists use bounded structured facts and report-local citations. The offline backend is deterministic. Trusted providers can implement the same interface. Invalid or late responses fall back to the offline result. |
+| Migration planner and verification | Findings → staged recommendations → claims checked against evidence and test results | The planner generates phased rollout and rollback gates. Verification checks report identity, plan structure and supplied source evidence. Operational checks require manual evidence. |
 | CLI | Local inputs → text or JSON | Inventory and local history comparison commands run. History comparison returns source impact and can persist its report with an explicit index path outside the checkout. |
 | FastAPI and Streamlit | Validated requests → common reports → dashboard views | Framework dependencies declared; service and dashboard planned |
 | SQLite metadata and analysis history | Private store outside scanned checkout | Local history and report persistence run. The broader history index remains proposed. |
@@ -39,6 +39,12 @@ flowchart LR
 The [Day-30 MVP design trace and interface contracts](day-30-mvp.md) follow one removed PostgreSQL column to a surviving Python query, specify the direction of impact traversal, and carry one example report unchanged through SQLite and HTTP retrieval. The owner accepted these design gates for the MVP on 2026-12-01; the four CLI scenarios have runtime fixture coverage. HTTP retrieval remains planned.
 
 ## Adapter coverage
+
+For revision comparisons, migration dialect selection uses an explicit `postgres/` or
+`oracle/` path segment or a supported Liquibase changeset selector. Ambiguous selections
+remain diagnostics. Forward DDL observations describe inferred migration intent. Snapshot
+comparison and the verifier operate on local source artifacts. The additive fast path
+requires positive proof of appended unconstrained nullable columns across the compared changes.
 
 | Adapter | Fixture-backed extraction | Limits |
 |---|---|---|
