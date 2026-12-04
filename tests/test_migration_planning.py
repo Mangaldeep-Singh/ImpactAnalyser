@@ -92,7 +92,11 @@ def test_additive_fast_path_needs_positive_complete_proof():
     plan = plan_migration(report)
     assert plan.strategy == "additive"
     assert [step.phase for step in plan.steps] == ["expand", "validate"]
-    assert verify_migration(report, plan, report).status == "passed"
+    assert verify_migration(report, plan, report).status == "pending"
+    fresh = report.model_copy(update={"report_id": UUID(int=8)})
+    checked = verify_migration(report, plan, fresh)
+    assert checked.status == "manual_review"
+    assert checked.checks[-2].status == "passed"
     assert plan_migration(make_report()).strategy == "review"
     assert plan_migration(report.model_copy(update={"files": []})).strategy == "review"
 
@@ -121,6 +125,10 @@ def test_cli_summarize_plan_verify_formats_and_exit_codes(tmp_path):
     advisory_file.write_text(summary.stdout, encoding="utf-8")
     summarized_text = runner.invoke(app, ["agents", "summarize", str(report_file)])
     assert summarized_text.exit_code == 0 and summarized_text.stdout.strip()
+    report_file.write_text(make_report(unknown=True).model_dump_json(), encoding="utf-8")
+    partial = runner.invoke(app, ["agents", "summarize", str(report_file)])
+    assert "Coverage: partial. Diagnostics: 1" in partial.stdout
+    report_file.write_text(make_report(additive=True).model_dump_json(), encoding="utf-8")
     plan = runner.invoke(
         app,
         [
@@ -149,7 +157,7 @@ def test_cli_summarize_plan_verify_formats_and_exit_codes(tmp_path):
     args = ["migration", "verify", str(report_file), str(plan_file), "--observed", str(report_file)]
     result = runner.invoke(app, args)
     assert result.exit_code == 0
-    assert "Verification: passed" in result.stdout
+    assert "Verification: pending" in result.stdout
     tampered = dict(json.loads(plan.stdout), steps=[])
     plan_file.write_text(json.dumps(tampered), encoding="utf-8")
     result = runner.invoke(app, [*args, "--format", "json"])

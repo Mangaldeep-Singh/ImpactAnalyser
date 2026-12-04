@@ -77,6 +77,17 @@ _SQL_ACTIONS = {
     exp.Drop: "drop_column",
 }
 
+_ORACLE_IDENTIFIER = r'"(?:[^"]|"")+"|[A-Za-z][A-Za-z0-9_$#]*'
+_ORACLE_MODIFY = re.compile(
+    rf"ALTER\s+TABLE\s+(?P<schema>{_ORACLE_IDENTIFIER})\s*\.\s*"
+    rf"(?P<table>{_ORACLE_IDENTIFIER})\s+MODIFY\s*\(\s*"
+    rf"(?P<column>{_ORACLE_IDENTIFIER})\s+"
+    r"(?:(?:VARCHAR2|NVARCHAR2|NUMBER|CHAR|NCHAR|DATE|INTEGER)"
+    r"(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*(?:BYTE|CHAR)?\s*\))?"
+    r"(?:\s+(?:NOT\s+)?NULL)?|(?:NOT\s+)?NULL)\s*\)",
+    re.I,
+)
+
 
 def analyze_migration(
     source: str,
@@ -86,12 +97,12 @@ def analyze_migration(
 ) -> AdapterResult:
     out = Observations(f"migration.{framework}", file, source)
     owner = out.node(f"migration://{framework}/{file}", file, "migration", 1, "migration.file")
-    if dialect not in {"postgres", "oracle"}:
+    if framework == "liquibase" and file.lower().endswith((".yaml", ".yml")):
+        _liquibase(out, owner, dialect)
+    elif dialect not in {"postgres", "oracle"}:
         out.unknown(1, "migration.dialect", "Unsupported SQL dialect")
     elif framework == "alembic":
         _alembic(out, owner, dialect)
-    elif framework == "liquibase" and file.lower().endswith((".yaml", ".yml")):
-        _liquibase(out, owner, dialect)
     elif framework in {"flyway", "liquibase"} and file.lower().endswith(".sql"):
         _sql(out, owner, source, 1, dialect)
     else:
@@ -174,13 +185,14 @@ def _alembic(out: Observations, owner: str, dialect: str) -> None:
             col = str(details.get("column") or "")
             schema = str(details.get("schema") or "")
             target = _literal(first)
-            details["target_id"] = _target_id(
-                dialect,
-                name,
-                schema,
-                target,
-                col,
-                quoted=(schema != schema.lower(), target != target.lower(), col != col.lower()),
+            details["target_id"] = (
+                _target_id(dialect, name, schema, target, col)
+                if all(
+                    re.fullmatch(r"[a-z_][a-z0-9_]*", part)
+                    for part in (schema, target, col)
+                    if part
+                )
+                else None
             )
             if name == "alter_column" and "new_column_name" in details:
                 name = "rename_column"
@@ -219,6 +231,15 @@ def _liquibase(out: Observations, owner: str, dialect: str) -> None:
         return
     for item in changes.value:
         change_set = _items(_items(item).get("changeSet"))
+        dbms = _field(change_set, "dbms").strip().lower()
+        selected = {"postgresql": "postgres", "oracle": "oracle"}.get(dbms)
+        if (dbms and not selected) or (selected and dialect not in {"unknown", selected}):
+            out.unknown(item.start_mark.line + 1, "migration.dialect", "Unresolved DBMS selection")
+            continue
+        effective = selected or dialect
+        if effective not in {"postgres", "oracle"}:
+            out.unknown(item.start_mark.line + 1, "migration.dialect", "Unspecified DBMS")
+            continue
         steps = change_set.get("changes")
         if not isinstance(steps, yaml.SequenceNode):
             out.unknown(
@@ -234,7 +255,7 @@ def _liquibase(out: Observations, owner: str, dialect: str) -> None:
                 if name == "sql":
                     sql = _field(fields, "sql")
                     if sql:
-                        _sql(out, owner, sql, line, dialect, anchor=True)
+                        _sql(out, owner, sql, line, effective, anchor=True)
                         continue
                 if name in _LIQUIBASE:
                     target = next(
@@ -279,7 +300,7 @@ def _liquibase(out: Observations, owner: str, dialect: str) -> None:
                         **details,
                         phase="forward",
                         target_id=_target_id(
-                            dialect,
+                            effective,
                             operation,
                             details.get("schemaName", ""),
                             target,
@@ -301,8 +322,28 @@ def _sql(
     anchor: bool = False,
     phase: str = "forward",
 ) -> None:
-    for line, _, stmt in sql_statements(source, dialect):
+    for line, statement, stmt in sql_statements(source, dialect):
         at = offset if anchor else offset + line - 1
+        modify = _ORACLE_MODIFY.fullmatch(statement.strip()) if dialect == "oracle" else None
+        if modify:
+            parts = modify.group("schema", "table", "column")
+            quoted = tuple(part.startswith('"') for part in parts)
+            schema, table, column = (
+                part[1:-1].replace('""', '"') if part.startswith('"') else part for part in parts
+            )
+            _record(
+                out,
+                owner,
+                "alter_column",
+                table,
+                at,
+                phase=phase,
+                change_sql=statement,
+                target_id=oracle_column_id(
+                    schema, table, column, quoted=(quoted[0], quoted[1], quoted[2])
+                ),
+            )
+            continue
         if isinstance(stmt, (exp.Create, exp.Drop, exp.Alter)):
             target = stmt.this.this if isinstance(stmt.this, exp.Schema) else stmt.this
             kind = str(stmt.args.get("kind", "")).lower()

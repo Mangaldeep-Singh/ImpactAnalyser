@@ -42,10 +42,11 @@ def summarize(report: Path, format: OutputFormat = OutputFormat.TEXT) -> None:
     if format == OutputFormat.JSON:
         typer.echo(summary.model_dump_json(indent=2))
         return
+    typer.echo(f"Coverage: {summary.coverage}. Diagnostics: {summary.diagnostics_count}")
     for specialist in summary.specialists:
         typer.echo(f"{specialist.role.value}")
         for claim in specialist.claims:
-            typer.echo(f"  {claim.statement} ({claim.finding_id})")
+            typer.echo(f"  [{claim.certainty.value}] {claim.statement} ({claim.finding_id})")
     if summary.omitted_findings:
         typer.echo(f"Omitted findings: {summary.omitted_findings}")
 

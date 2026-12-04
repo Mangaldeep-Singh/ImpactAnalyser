@@ -196,7 +196,16 @@ def verify_migration(
             Check(name="preflight.manual_review", status="manual", detail=gate.reason)
             for gate in plan.manual_gates
         )
-        checks.append(_observe(report, plan, observed))
+        structural = _observe(report, plan, observed)
+        checks.append(structural)
+        if structural.status == "passed":
+            checks.append(
+                Check(
+                    name="post_step.consumer_readiness",
+                    status="manual",
+                    detail="Validate consumer readiness and rollout observations manually.",
+                )
+            )
     statuses = {check.status for check in checks}
     status: Literal["passed", "failed", "manual_review", "pending"]
     if "failed" in statuses:
@@ -227,13 +236,19 @@ def _observe(report: CompareReport, plan: MigrationPlan, observed: CompareReport
         return Check(
             name=name, status="failed", detail="Observed source still has impact findings."
         )
+    if observed.report_id == report.report_id:
+        return Check(name=name, status="pending", detail="Supply a fresh comparison report.")
     if (
         plan.strategy == "additive"
         and _additive_proof(observed)
         and observed.head_sha == report.head_sha
+        and observed.safe_additions == report.safe_additions
+        and observed.files == report.files
     ):
         return Check(
-            name=name, status="passed", detail="Observed head meets the additive source contract."
+            name=name,
+            status="passed",
+            detail="Fresh source comparison confirms the planned additive contract.",
         )
     return Check(
         name=name,

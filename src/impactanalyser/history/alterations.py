@@ -7,6 +7,7 @@ from impactanalyser.core.models import Certainty, DependencyNode
 from impactanalyser.core.sql_source import line_at, sql_statements
 from impactanalyser.history.models import Diagnostic, FileDelta, SourceFindingEvidence
 from impactanalyser.history.snapshot import SourceSnapshot
+from impactanalyser.scanners.migration.adapter import analyze_migration
 
 
 def safe_additions(
@@ -82,7 +83,41 @@ def migration_changes(
     prior = {renames.get(path, path): source for path, source in base.sources.items()}
     changes = {}
     issues = []
-    for node in head.linked.nodes:
+    nodes = list(head.linked.nodes)
+    for path, source in head.sources.items():
+        previous = prior.get(path)
+        if previous == source or not path.lower().endswith(".sql"):
+            continue
+        dialects = {
+            node.evidence[0].adapter for node in head.linked.nodes if node.source_file == path
+        }
+        if dialects not in ({"postgres"}, {"oracle"}):
+            continue
+        dialect = str(next(iter(dialects)))
+        old = {statement.strip() for _, statement, _ in sql_statements(previous or "", dialect)}
+        for line, statement, _ in sql_statements(source, dialect):
+            if statement.strip() in old or not statement.lstrip().upper().startswith(
+                ("ALTER ", "DROP ")
+            ):
+                continue
+            result = analyze_migration("\n" * (line - 1) + statement, path, "flyway", dialect)
+            for operation in result.nodes:
+                if operation.node_type == "migration_operation":
+                    operation.metadata["direct_ddl"] = True
+                    nodes.append(operation)
+            for boundary in result.boundaries:
+                evidence = boundary.evidence[0]
+                issues.append(
+                    Diagnostic(
+                        rule_id=evidence.rule_id,
+                        reason=boundary.reason,
+                        revision="head",
+                        file=path,
+                        line=evidence.line,
+                        snippet=evidence.snippet,
+                    )
+                )
+    for node in nodes:
         if node.node_type != "migration_operation" or node.metadata.get("phase") == "downgrade":
             continue
         file = node.source_file
@@ -103,7 +138,7 @@ def migration_changes(
             continue
         key = node.metadata.get("target_id")
         if (
-            file not in prior
+            (file not in prior or node.metadata.get("direct_ddl"))
             and key in definitions
             and node.metadata.get("phase") in {"upgrade", "forward"}
         ):
