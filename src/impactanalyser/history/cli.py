@@ -3,18 +3,16 @@
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from uuid import uuid4
 
 import typer
 from pydantic import BaseModel
 
-from impactanalyser.history.alterations import safe_additions
+from impactanalyser.history.comparison import compare_repository, persist_comparison
 from impactanalyser.history.git_reader import GitReader, HistoryError
-from impactanalyser.history.impact import compare_sources
-from impactanalyser.history.index import HistoryIndex, repository_id
+from impactanalyser.history.index import HistoryIndex
 from impactanalyser.history.models import (
     BlameLine,
     Diagnostic,
@@ -22,7 +20,6 @@ from impactanalyser.history.models import (
     Revision,
     SourceFindingEvidence,
 )
-from impactanalyser.history.snapshot import read_snapshot
 from impactanalyser.history.source_query import query_symbol
 
 app = typer.Typer(no_args_is_help=True, help="Inspect local Git history.")
@@ -107,36 +104,13 @@ def compare(
     """Compare a local tip with its unique merge base."""
     with _errors():
         reader = GitReader(repo)
-        resolved = reader.compare(base, head)
-        files = reader.diff(resolved.head_sha, resolved.merge_base_sha)
-        renames = {
-            d.old_path: d.new_path for d in files if d.kind == "R" and d.old_path and d.new_path
-        }
-        base_snapshot = read_snapshot(reader, resolved.merge_base_sha)
-        head_snapshot = read_snapshot(reader, resolved.head_sha)
-        findings, issues = compare_sources(base_snapshot, head_snapshot, renames)
-        now = datetime.now(UTC)
-        report = Report(
-            **resolved.model_dump(),
-            files=files,
-            report_id=str(uuid4()),
-            created_at=now,
-            repository_id=repository_id(reader),
-            findings=findings,
-            safe_additions=safe_additions(base_snapshot, head_snapshot, files)
-            if not findings
-            else [],
-            coverage="partial" if issues else "complete",
-            diagnostics=issues,
-        )
+        report = compare_repository(reader, base, head)
         if index is not None:
-            assert report.report_id is not None
-            HistoryIndex(index, reader).save_report(
-                report.report_id,
-                report.as_json(),
-                int((now + timedelta(days=30)).timestamp()),
-            )
-        _emit(report, format)
+            persist_comparison(report, reader, index)
+        if format == Format.json:
+            typer.echo(report.as_json(indent=2))
+        else:
+            _emit(Report.model_validate(report.model_dump(mode="json", exclude={"graph"})), format)
 
 
 @app.command()

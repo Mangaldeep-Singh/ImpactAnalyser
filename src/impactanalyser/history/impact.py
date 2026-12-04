@@ -21,7 +21,14 @@ from impactanalyser.core.identifiers import (
 from impactanalyser.core.models import AdapterResult, Certainty, DependencyEdge, DependencyNode
 from impactanalyser.core.sql_source import identifier, relation, sql_statements
 from impactanalyser.history.alterations import migration_changes
-from impactanalyser.history.models import Diagnostic
+from impactanalyser.history.models import (
+    BlastEdge,
+    BlastNode,
+    BlastPath,
+    BlastRadius,
+    Diagnostic,
+    SourceFindingEvidence,
+)
 from impactanalyser.history.snapshot import SourceSnapshot
 from impactanalyser.linking.resolver import link_adapters
 
@@ -151,7 +158,11 @@ def _edge_key(edge: DependencyEdge) -> tuple[str, str, str]:
 
 
 def compare_sources(
-    base: SourceSnapshot, head: SourceSnapshot, renames: dict[str, str] | None = None
+    base: SourceSnapshot,
+    head: SourceSnapshot,
+    renames: dict[str, str] | None = None,
+    *,
+    blast_radius: BlastRadius | None = None,
 ) -> tuple[list[dict[str, object]], list[Diagnostic]]:
     renames = renames or {}
     before, after = _definitions(base), _definitions(head)
@@ -273,6 +284,9 @@ def compare_sources(
                     graph.add_edge(projected)
                     witnesses[projected.model_dump_json()] = pair
     findings: list[dict[str, object]] = []
+    blast_nodes: set[str] = set()
+    blast_edges: set[str] = set()
+    source_nodes = {node.id: node for node in base.linked.nodes} if blast_radius is not None else {}
     for key, change in sorted(changes.items()):
         target = before[key]
         for consumer, path in sorted(graph.impact_paths(key).items()):
@@ -305,14 +319,47 @@ def compare_sources(
                                     rule_id="PG_TABLE_SNAPSHOT",
                                 )
                                 break
+            edge_ids: list[str] = []
             for hop in path:
                 old, new = witnesses[hop.model_dump_json()]
                 explained.update((e.file, e.line) for e in new.evidence)
+                hop_evidence: list[dict[str, object]] = []
                 for revision, observation in (("base", old), ("head", new)):
-                    evidence.extend(
+                    hop_evidence.extend(
                         dict(revision=revision, **e.model_dump(exclude_none=True))
                         for e in observation.evidence
                     )
+                evidence.extend(hop_evidence)
+                if blast_radius is not None:
+                    edge_id = sha256(hop.model_dump_json().encode()).hexdigest()
+                    edge_ids.append(edge_id)
+                    if edge_id not in blast_edges:
+                        blast_edges.add(edge_id)
+                        blast_radius.edges.append(
+                            BlastEdge(
+                                id=edge_id,
+                                source_id=hop.source_id,
+                                target_id=hop.target_id,
+                                relationship=hop.relationship,
+                                certainty=hop.certainty,
+                                evidence=[
+                                    SourceFindingEvidence.model_validate(e) for e in hop_evidence
+                                ],
+                            )
+                        )
+                    for node_id in (hop.target_id, hop.source_id):
+                        if node_id not in blast_nodes:
+                            blast_nodes.add(node_id)
+                            node = source_nodes[node_id]
+                            blast_radius.nodes.append(
+                                BlastNode(
+                                    id=node.id,
+                                    name=node.name,
+                                    kind=node.node_type,
+                                    file=node.source_file,
+                                    line=node.source_line,
+                                )
+                            )
             certainty = path_certainty(list(path)).value
             confidence = path_confidence(list(path))
             if (witness_operation := migration_nodes.get(key)) is not None:
@@ -331,6 +378,16 @@ def compare_sources(
                 if change == "removed" and key.startswith("pg://") and target.node_type == "column"
                 else f"{target.node_type}_{change}".upper()
             )
+            if blast_radius is not None:
+                blast_radius.paths.append(
+                    BlastPath(
+                        finding_id=f"/findings/{len(findings)}",
+                        target_id=key,
+                        consumer_id=consumer,
+                        certainty=Certainty(certainty),
+                        edge_ids=edge_ids,
+                    )
+                )
             findings.append(
                 dict(
                     rule_id=rule,

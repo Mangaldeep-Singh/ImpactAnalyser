@@ -3,7 +3,9 @@
 import hashlib
 import json
 import sqlite3
+import stat
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,6 +19,9 @@ if TYPE_CHECKING:
 
 _VERSION = 1
 _FINGERPRINT = "raw-diff-v1-all-parents"
+_REPORT_OPTIONS = """CREATE TABLE IF NOT EXISTS report_options (
+    report_id TEXT PRIMARY KEY NOT NULL REFERENCES reports(report_id) ON DELETE CASCADE,
+    synthesis INTEGER NOT NULL, plan INTEGER NOT NULL, verification INTEGER NOT NULL)"""
 _DDL = (
     "CREATE TABLE repository (id TEXT PRIMARY KEY NOT NULL)",
     "CREATE TABLE commits (sha TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL)",
@@ -58,19 +63,94 @@ def _validate_payload(report_id: str, payload: str) -> CompareReport:
     return report
 
 
+def _check_aliases(path: Path) -> None:
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        target = path.with_name(path.name + suffix)
+        if target.is_symlink() or (
+            target.exists()
+            and (target.stat().st_nlink > 1 or not stat.S_ISREG(target.stat().st_mode))
+        ):
+            raise HistoryError("History database and sidecars must not be filesystem aliases")
+
+
+@dataclass(frozen=True)
+class StoredComparison:
+    payload: str
+    report: CompareReport
+    options: tuple[bool, bool, bool] = (False, False, False)
+
+
+class ReportArchive:
+    """Read the same SQLite reports as HistoryIndex without opening a checkout."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path.absolute()
+
+    def _connect(self) -> sqlite3.Connection:
+        _check_aliases(self.path)
+        db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)
+        try:
+            db.execute("PRAGMA trusted_schema=OFF")
+            if db.execute("PRAGMA user_version").fetchone()[0] != _VERSION:
+                raise HistoryError("Unsupported history database schema version")
+            return db
+        except (HistoryError, sqlite3.Error):
+            db.close()
+            raise
+
+    def lookup(self, report_id: str, now: int) -> StoredComparison | None:
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            row = db.execute(
+                "SELECT payload FROM reports WHERE report_id=? AND expires_at>?", (report_id, now)
+            ).fetchone()
+            if row is None:
+                return None
+            payload = str(row[0])
+            report = self._validate(db, report_id, payload)
+            options = (False, False, False)
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='report_options'"
+            ).fetchone():
+                flags = db.execute(
+                    "SELECT synthesis,plan,verification FROM report_options WHERE report_id=?",
+                    (report_id,),
+                ).fetchone()
+                if flags:
+                    options = bool(flags[0]), bool(flags[1]), bool(flags[2])
+            return StoredComparison(payload, report, options)
+
+    def list_reports(self, now: int, limit: int) -> list[CompareReport]:
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT report_id,payload FROM reports WHERE expires_at>? "
+                "ORDER BY expires_at DESC,report_id LIMIT ?",
+                (now, limit),
+            )
+            return [self._validate(db, str(report_id), str(payload)) for report_id, payload in rows]
+
+    @staticmethod
+    def _validate(db: sqlite3.Connection, report_id: str, payload: str) -> CompareReport:
+        report = _validate_payload(report_id, payload)
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='repository'"
+        ).fetchone() and db.execute("SELECT id FROM repository").fetchone() != (
+            report.repository_id,
+        ):
+            raise HistoryError("History report belongs to a different repository")
+        return report
+
+
 class HistoryIndex:
     def __init__(self, path: Path, reader: GitReader) -> None:
-        self.path = path.resolve()
+        self.path = path.parent.resolve() / path.name
         self.reader = reader
         roots = (reader.root, reader.git_dir, reader.common_dir)
         if any(self.path.is_relative_to(p.resolve()) for p in roots):
             raise HistoryError("History database must be outside the scanned repository")
 
     def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
-        for suffix in ("", "-journal", "-wal", "-shm"):
-            target = self.path.with_name(self.path.name + suffix)
-            if target.is_symlink() or (target.exists() and target.stat().st_nlink > 1):
-                raise HistoryError("History database and sidecars must not be filesystem aliases")
+        _check_aliases(self.path)
         uri = self.path.as_uri() + ("?mode=ro" if read_only else "?mode=rwc")
         db = sqlite3.connect(uri, uri=True)
         try:
@@ -152,12 +232,22 @@ class HistoryIndex:
             )
             return [FileDelta.model_validate_json(row[0]) for row in rows]
 
-    def save_report(self, report_id: str, payload: str, expires_at: int) -> None:
+    def save_report(
+        self,
+        report_id: str,
+        payload: str,
+        expires_at: int,
+        *,
+        options: tuple[bool, bool, bool] | None = None,
+    ) -> None:
         report = _validate_payload(report_id, payload)
         if report.repository_id != repository_id(self.reader):
             raise HistoryError("History report belongs to a different repository")
         with closing(self._connect()) as db, db:
             db.execute("INSERT INTO reports VALUES (?,?,?)", (report_id, expires_at, payload))
+            if options is not None:
+                db.execute(_REPORT_OPTIONS)
+                db.execute("INSERT INTO report_options VALUES (?,?,?,?)", (report_id, *options))
 
     def symbol_history(
         self,

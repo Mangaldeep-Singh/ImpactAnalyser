@@ -1,0 +1,231 @@
+"""Read-only local repository analysis and a repository-scoped report catalog."""
+
+import json
+import os
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
+
+from impactanalyser.agents import Synthesis, synthesize
+from impactanalyser.history.comparison import compare_repository, persist_comparison
+from impactanalyser.history.git_reader import GitReader, HistoryError
+from impactanalyser.history.index import ReportArchive, StoredComparison, repository_id
+from impactanalyser.history.models import CompareReport, Diagnostic, HistoryRecord
+from impactanalyser.migration.planning import (
+    Gate,
+    MigrationPlan,
+    VerificationReport,
+    plan_migration,
+    verify_migration,
+)
+
+
+class InvalidComparison(ValueError):
+    """A repository or revision cannot be used for a local comparison."""
+
+
+class StoreUnavailable(ValueError):
+    """The configured report store is missing or invalid."""
+
+
+class CompareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=False)
+
+    repo_path: str = Field(min_length=1, max_length=4096)
+    base: str = Field(default="main", min_length=1, max_length=512)
+    head: str = Field(default="HEAD", min_length=1, max_length=512)
+    include_synthesis: bool = False
+    include_plan: bool = False
+    include_verification: bool = False
+
+
+class GateDetail(HistoryRecord):
+    gate: Gate
+    diagnostic: Diagnostic | None = None
+
+
+class GroupedGates(HistoryRecord):
+    in_scope: list[GateDetail]
+    baseline: list[GateDetail]
+
+
+class ReportSummary(HistoryRecord):
+    report_id: UUID
+    repository_id: str
+    requested_base: str
+    requested_head: str
+    created_at: datetime
+
+
+class ReportDetail(HistoryRecord):
+    report: CompareReport
+    gates: GroupedGates
+    synthesis: Synthesis | None = None
+    migration_plan: MigrationPlan | None = None
+    verification: VerificationReport | None = None
+    _stored_payload: str | None = PrivateAttr(default=None)
+
+    @model_serializer(mode="wrap", when_used="json")
+    def report_json(self, serialize: SerializerFunctionWrapHandler):
+        value = serialize(self)
+        value["report"] = json.loads(self._stored_payload or self.report.as_json())
+        return value
+
+
+def group_gates(report: CompareReport, plan: MigrationPlan) -> GroupedGates:
+    scoped_paths = {
+        path for change in report.files for path in (change.old_path, change.new_path) if path
+    } | {e.file for finding in report.findings for e in finding.evidence}
+    if report.graph:
+        scoped_paths.update(node.file for node in report.graph.nodes)
+    scoped_paths.update(item.file for item in report.safe_additions)
+    in_scope: list[GateDetail] = []
+    baseline: list[GateDetail] = []
+    for gate in plan.manual_gates:
+        pointer = gate.evidence_id or ""
+        if pointer.startswith("/diagnostics/"):
+            diagnostic = report.diagnostics[int(pointer.rsplit("/", 1)[1])]
+            destination = in_scope if diagnostic.file in scoped_paths else baseline
+            destination.append(GateDetail(gate=gate, diagnostic=diagnostic))
+        elif pointer:
+            in_scope.append(GateDetail(gate=gate))
+        else:
+            baseline.append(GateDetail(gate=gate))
+    return GroupedGates(in_scope=in_scope, baseline=baseline)
+
+
+class ReportService:
+    def __init__(
+        self, store_dir: Path, repository_root: Path, *, report_db: Path | None = None
+    ) -> None:
+        self.store_dir = store_dir.resolve()
+        self.repository_root = repository_root.resolve()
+        self.report_db = report_db.absolute() if report_db is not None else None
+
+    @classmethod
+    def from_environment(cls) -> "ReportService":
+        return cls(
+            Path(
+                os.environ.get("IMPACTANALYSER_STORE_DIR", Path.home() / ".impactanalyser/reports")
+            ),
+            Path(os.environ.get("IMPACTANALYSER_REPOSITORY_ROOT", Path.cwd())),
+            report_db=Path(value)
+            if (value := os.environ.get("IMPACTANALYSER_REPORT_DB"))
+            else None,
+        )
+
+    def _reader(self, value: str) -> GitReader:
+        try:
+            path = Path(value)
+            if (
+                ".." in path.parts
+                or "\0" in value
+                or value.startswith(("\\\\", "//"))
+                or (path.drive and not path.is_absolute())
+            ):
+                raise InvalidComparison("Repository path is outside the allowed scope")
+            root = (self.repository_root / path).resolve(strict=True)
+            if not root.is_relative_to(self.repository_root) or not root.is_dir():
+                raise InvalidComparison("Repository directory is outside the allowed scope")
+            reader = GitReader(root)
+            if reader.root.resolve() != root:
+                raise InvalidComparison("Select the root of a Git checkout")
+            if not all(
+                path.resolve().is_relative_to(self.repository_root)
+                for path in (reader.git_dir, reader.common_dir)
+            ):
+                raise InvalidComparison("Repository metadata is outside the allowed scope")
+            return reader
+        except (HistoryError, OSError, RuntimeError) as exc:
+            raise InvalidComparison("Repository directory is missing or unavailable") from exc
+
+    def compare(self, request: CompareRequest) -> ReportDetail:
+        reader = self._reader(request.repo_path)
+        try:
+            report = compare_repository(reader, request.base, request.head)
+        except (HistoryError, OSError, ValueError) as exc:
+            raise InvalidComparison("Revisions are invalid or unavailable for comparison") from exc
+        options = (
+            request.include_synthesis,
+            request.include_plan or request.include_verification,
+            request.include_verification,
+        )
+        detail = self._detail(report, options)
+        path = self.store_dir / f"{repository_id(reader)}.sqlite"
+        try:
+            if any(
+                self.store_dir.is_relative_to(root.resolve())
+                for root in (reader.root, reader.git_dir, reader.common_dir)
+            ):
+                raise StoreUnavailable("Report store is unavailable")
+            self.store_dir.mkdir(parents=True, exist_ok=True)
+            persist_comparison(report, reader, path, options=options)
+        except (HistoryError, OSError, sqlite3.Error) as exc:
+            raise StoreUnavailable("Report store is unavailable") from exc
+        return detail
+
+    def _archives(self) -> list[ReportArchive]:
+        paths = sorted(self.store_dir.glob("*.sqlite"))
+        if self.report_db is not None and self.report_db not in paths:
+            paths.insert(0, self.report_db)
+        return [ReportArchive(path) for path in paths]
+
+    def lookup(self, report_id: UUID) -> StoredComparison | None:
+        now = int(datetime.now(UTC).timestamp())
+        try:
+            archives = self._archives()
+            if not archives:
+                raise StoreUnavailable("Report store is unavailable")
+            for archive in archives:
+                if stored := archive.lookup(str(report_id), now):
+                    return stored
+        except (HistoryError, OSError, sqlite3.Error) as exc:
+            raise StoreUnavailable("Report store is unavailable") from exc
+        return None
+
+    def get(self, report_id: UUID) -> ReportDetail | None:
+        stored = self.lookup(report_id)
+        if stored is None:
+            return None
+        detail = self._detail(stored.report, stored.options)
+        detail._stored_payload = stored.payload
+        return detail
+
+    def list_reports(self, limit: int = 50) -> list[ReportSummary]:
+        now = int(datetime.now(UTC).timestamp())
+        try:
+            reports = {
+                report.report_id: report
+                for archive in self._archives()
+                for report in archive.list_reports(now, limit)
+            }
+        except (HistoryError, OSError, sqlite3.Error) as exc:
+            raise StoreUnavailable("Report store is unavailable") from exc
+        return [
+            ReportSummary.model_validate(report.model_dump(include=set(ReportSummary.model_fields)))
+            for report in sorted(
+                reports.values(), key=lambda r: (r.created_at, r.report_id), reverse=True
+            )[:limit]
+        ]
+
+    @staticmethod
+    def _detail(report: CompareReport, options: tuple[bool, bool, bool]) -> ReportDetail:
+        synthesis = synthesize(report) if options[0] else None
+        plan = plan_migration(report, synthesis)
+        return ReportDetail(
+            report=report,
+            synthesis=synthesis,
+            gates=group_gates(report, plan),
+            migration_plan=plan if options[1] else None,
+            verification=verify_migration(report, plan) if options[2] else None,
+        )

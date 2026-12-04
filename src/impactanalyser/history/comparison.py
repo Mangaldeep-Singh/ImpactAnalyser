@@ -1,0 +1,51 @@
+"""Shared read-only comparison used by the CLI and local application."""
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+from impactanalyser.history.alterations import safe_additions
+from impactanalyser.history.git_reader import GitReader
+from impactanalyser.history.impact import compare_sources
+from impactanalyser.history.index import HistoryIndex, repository_id
+from impactanalyser.history.models import BlastRadius, CompareReport, ImpactFinding
+from impactanalyser.history.snapshot import read_snapshot
+
+
+def compare_repository(
+    reader: GitReader, base: str, head: str, *, include_graph: bool = True
+) -> CompareReport:
+    resolved = reader.compare(base, head)
+    files = reader.diff(resolved.head_sha, resolved.merge_base_sha)
+    renames = {d.old_path: d.new_path for d in files if d.kind == "R" and d.old_path and d.new_path}
+    base_snapshot = read_snapshot(reader, resolved.merge_base_sha)
+    head_snapshot = read_snapshot(reader, resolved.head_sha)
+    graph = BlastRadius(nodes=[], edges=[], paths=[]) if include_graph else None
+    findings, issues = compare_sources(base_snapshot, head_snapshot, renames, blast_radius=graph)
+    return CompareReport(
+        **resolved.model_dump(),
+        files=files,
+        report_id=uuid4(),
+        created_at=datetime.now(UTC),
+        repository_id=repository_id(reader),
+        findings=[ImpactFinding.model_validate(finding) for finding in findings],
+        safe_additions=safe_additions(base_snapshot, head_snapshot, files) if not findings else [],
+        coverage="partial" if issues else "complete",
+        diagnostics=issues,
+        graph=graph,
+    )
+
+
+def persist_comparison(
+    report: CompareReport,
+    reader: GitReader,
+    index: Path,
+    *,
+    options: tuple[bool, bool, bool] | None = None,
+) -> None:
+    HistoryIndex(index, reader).save_report(
+        str(report.report_id),
+        report.as_json(),
+        int((report.created_at + timedelta(days=30)).timestamp()),
+        options=options,
+    )

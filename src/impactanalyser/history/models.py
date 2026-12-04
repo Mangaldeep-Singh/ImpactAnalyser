@@ -98,6 +98,37 @@ class ImpactFinding(HistoryRecord):
         return self
 
 
+class BlastNode(HistoryRecord):
+    id: str
+    name: str
+    kind: str
+    file: str
+    line: int | None
+
+
+class BlastEdge(HistoryRecord):
+    id: str
+    source_id: str
+    target_id: str
+    relationship: str
+    certainty: Certainty
+    evidence: list[SourceFindingEvidence]
+
+
+class BlastPath(HistoryRecord):
+    finding_id: str
+    target_id: str
+    consumer_id: str
+    certainty: Certainty
+    edge_ids: list[str]
+
+
+class BlastRadius(HistoryRecord):
+    nodes: list[BlastNode]
+    edges: list[BlastEdge]
+    paths: list[BlastPath]
+
+
 class CompareReport(Comparison):
     schema_version: Literal["1.0"] = "1.0"
     evidence_kind: Literal["history"] = "history"
@@ -109,3 +140,10 @@ class CompareReport(Comparison):
     diagnostics: list[Diagnostic]
     files: list[FileDelta] = []
     safe_additions: list[SourceFindingEvidence] = []
+    graph: BlastRadius | None = None
+
+    def as_json(self, *, indent: int | None = None) -> str:
+        excluded = {"evidence_kind"}
+        if self.graph is None:
+            excluded.add("graph")
+        return self.model_dump_json(indent=indent, exclude=excluded)
