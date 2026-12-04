@@ -103,3 +103,36 @@ Final logged checks returned `148 passed, 1 skipped in 113.17s (0:01:53)`,
 ClearLedger inventory passed. Native symlink creation skipped with WinError 1314.
 Stages 12–14 retain their upstream acceptance gates, beginning with Stage 8.
 Complex migration statements and deployment behavior remain outside verified coverage.
+
+## 2026-12-04 — ClearLedger revision comparisons
+
+The read-only baseline returned zero findings across all four branches. Commit
+`7a70ecf` infers migration dialects, replays supported schema operations, and
+adds Oracle source references and dynamic boundaries. Commit `f1ac4a3` resolves
+Python SQL literals and constants, qualifies ORM mappings, preserves cross-schema
+ambiguity and improves scanner routing and root inference.
+
+Independent review against `288ca0b..f1ac4a3` identified unsafe replay of
+conditional Alembic operations and Flyway undo files, incorrect repeatable order,
+ambiguous Alembic ancestry, false additive proof from an unknown column factory,
+imprecise embedded SQL line mapping, dialect conflicts routed to PostgreSQL, and
+silent loss of unsupported join projections. The follow-up fixes add regression
+coverage. The reviewer returned findings before the session usage limit ended
+the review. The orchestrator verified the fixes and reran the acceptance checks.
+Live verification also exposed a synonym replay gap. Qualified Oracle synonyms
+now carry inferred impact from changes to the table contract they expose.
+
+Stage 12 remains in progress under the existing Stage 8 dependency. Replay
+covers supported static operations and leaves unresolved configuration,
+procedural SQL and external database dependencies as diagnostics.
+
+Review fix `74f86bb` passed the full logged checks. pytest reported
+`172 passed, 1 skipped in 115.59s (0:01:55)` with the native Windows symlink
+skip (WinError 1314). Ruff reported `All checks passed!`. mypy reported
+`Success: no issues found in 35 source files`.
+
+The final read-only ClearLedger comparisons against main returned 17 removal
+findings, zero additive findings and one safe addition, three account-cleanup
+findings with zero confirmed matches for the ambiguous query, and nine inferred
+Oracle fee findings. The fee report contains view, synonym and anchored package
+dependencies plus all four requested dynamic SQL and DB-link markers.
