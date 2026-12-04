@@ -11,7 +11,7 @@ from impactanalyser.agents import (
     synthesize,
     validate_synthesis,
 )
-from impactanalyser.history.models import CompareReport
+from impactanalyser.history.models import CompareReport, Diagnostic
 
 
 def report(certainty="inferred", count=1):
@@ -54,6 +54,32 @@ def test_offline_specialists_grounded_and_bounded():
         assert specialist.claims[0].finding_id == "/findings/0"
     validate_synthesis(source, result)
     assert "PRIVATE" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("mutation", ["certainty", "citation"])
+def test_diagnostic_claims_are_bounded_risk_only_and_validated(mutation):
+    source = report(count=0).model_copy(
+        update={
+            "coverage": "partial",
+            "diagnostics": [Diagnostic(rule_id="oracle.dynamic_sql", reason="PRIVATE")] * 4,
+        }
+    )
+    result = synthesize(source, budgets=Budgets(max_diagnostics=2))
+    assert result.omitted_diagnostics == 2
+    assert all(not role.claims for role in result.specialists[:2])
+    claims = result.specialists[-1].claims
+    assert [c.finding_id for c in claims] == ["/diagnostics/0", "/diagnostics/1"]
+    assert all(c.evidence_ids == (c.finding_id,) and c.certainty == "unknown" for c in claims)
+    assert "PRIVATE" not in result.model_dump_json()
+    validate_synthesis(source, Synthesis.model_validate_json(result.model_dump_json()))
+    payload = result.model_dump(mode="json")
+    claim = payload["specialists"][-1]["claims"][0]
+    if mutation == "certainty":
+        claim["certainty"] = "confirmed"
+    else:
+        claim["evidence_ids"] = ["/diagnostics/1"]
+    with pytest.raises(ValueError, match="grounding|certainty"):
+        validate_synthesis(source, Synthesis.model_validate_json(json.dumps(payload)))
 
 
 def test_provider_hooks_receive_only_bounded_projections_and_round_trip():

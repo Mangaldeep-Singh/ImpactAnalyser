@@ -18,6 +18,7 @@ class Contract(BaseModel):
 
 class Budgets(Contract):
     max_findings: int = Field(default=16, ge=1, le=64)
+    max_diagnostics: int = Field(default=16, ge=1, le=64)
     max_evidence: int = Field(default=4, ge=1, le=16)
     max_bytes: int = Field(default=32768, ge=1024, le=131072)
     timeout_seconds: float = Field(default=2.0, gt=0, le=30, allow_inf_nan=False)
@@ -68,6 +69,7 @@ class Synthesis(Contract):
     report_id: UUID
     budgets: Budgets
     omitted_findings: int = Field(ge=0)
+    omitted_diagnostics: int = Field(default=0, ge=0)
     diagnostics_count: int = Field(ge=0)
     coverage: Literal["complete", "partial"]
     specialists: tuple[Specialist, ...] = Field(min_length=3, max_length=3)
@@ -97,7 +99,7 @@ _ORDER = (Certainty.CONFIRMED, Certainty.INFERRED, Certainty.UNKNOWN)
 _SLOTS = BoundedSemaphore(3)
 
 
-def _requests(report: CompareReport, budgets: Budgets) -> tuple[list[Request], int]:
+def _requests(report: CompareReport, budgets: Budgets) -> tuple[list[Request], int, int]:
     facts: list[Fact] = []
     size = 96  # Covers the role, JSON object, array delimiters and separators.
     for index, finding in enumerate(report.findings[: budgets.max_findings]):
@@ -118,10 +120,30 @@ def _requests(report: CompareReport, budgets: Budgets) -> tuple[list[Request], i
             certainty=weakest,
             evidence_ids=tuple(f"{pointer}/evidence/{i}" for i in range(len(evidence))),
         )
-        size += len(fact.model_dump_json().encode()) + 1
-        if size > budgets.max_bytes:
+        cost = len(fact.model_dump_json().encode()) + 1
+        if size + cost > budgets.max_bytes:
             break
+        size += cost
         facts.append(fact)
+    diagnostics: list[Fact] = []
+    limit = min(budgets.max_diagnostics, 64 - len(facts))
+    for index, diagnostic in enumerate(report.diagnostics[:limit]):
+        if len(diagnostic.rule_id) > 512:
+            continue
+        pointer = f"/diagnostics/{index}"
+        observation = Fact(
+            finding_id=pointer,
+            target_id="",
+            consumer_id="",
+            rule_id=diagnostic.rule_id,
+            certainty=Certainty.UNKNOWN,
+            evidence_ids=(pointer,),
+        )
+        cost = len(observation.model_dump_json().encode()) + 1
+        if size + cost > budgets.max_bytes:
+            break
+        size += cost
+        diagnostics.append(observation)
     requests = []
     for role in Role:
         subset = tuple(
@@ -131,8 +153,10 @@ def _requests(report: CompareReport, budgets: Budgets) -> tuple[list[Request], i
             or (role == Role.SCHEMA and f.target_id.startswith(("pg://", "oracle://")))
             or (role == Role.APPLICATION and f.consumer_id.startswith(("api://", "py://")))
         )
+        if role == Role.RISK:
+            subset += tuple(diagnostics)
         requests.append(Request(role=role, facts=subset))
-    return requests, len(report.findings) - len(facts)
+    return requests, len(report.findings) - len(facts), len(report.diagnostics) - len(diagnostics)
 
 
 def _claims(request: Request, response: Response) -> tuple[Claim, ...]:
@@ -146,7 +170,9 @@ def _claims(request: Request, response: Response) -> tuple[Claim, ...]:
             or _ORDER.index(selection.certainty) < _ORDER.index(fact.certainty)
         ):
             raise ValueError("Invalid grounding or certainty")
-        if request.role == Role.SCHEMA:
+        if fact.finding_id.startswith("/diagnostics/"):
+            statement = f"{fact.rule_id} requires review."
+        elif request.role == Role.SCHEMA:
             statement = f"{fact.target_id} is the change target under {fact.rule_id}."
         elif request.role == Role.APPLICATION:
             statement = f"{fact.consumer_id} references the affected target {fact.target_id}."
@@ -154,7 +180,7 @@ def _claims(request: Request, response: Response) -> tuple[Claim, ...]:
             statement = f"{fact.rule_id} links {fact.target_id} to {fact.consumer_id}."
         result.append(Claim(**selection.model_dump(), statement=statement))
     if facts:
-        raise ValueError("Provider omitted a selected finding")
+        raise ValueError("Provider omitted a selected observation")
     return tuple(result)
 
 
@@ -212,11 +238,12 @@ def synthesize(
     report: CompareReport, provider: Provider | None = None, *, budgets: Budgets | None = None
 ) -> Synthesis:
     limits = budgets or Budgets()
-    requests, omitted = _requests(report, limits)
+    requests, omitted, omitted_diagnostics = _requests(report, limits)
     return Synthesis(
         report_id=report.report_id,
         budgets=limits,
         omitted_findings=omitted,
+        omitted_diagnostics=omitted_diagnostics,
         diagnostics_count=len(report.diagnostics),
         coverage=report.coverage,
         specialists=tuple(_specialist(r, provider, limits) for r in requests),
@@ -225,10 +252,11 @@ def synthesize(
 
 def validate_synthesis(report: CompareReport, synthesis: Synthesis) -> None:
     """Recheck persisted claims against this report before a downstream consumer uses them."""
-    requests, omitted = _requests(report, synthesis.budgets)
+    requests, omitted, omitted_diagnostics = _requests(report, synthesis.budgets)
     if (
         report.report_id != synthesis.report_id
         or omitted != synthesis.omitted_findings
+        or omitted_diagnostics != synthesis.omitted_diagnostics
         or synthesis.coverage != report.coverage
         or synthesis.diagnostics_count != len(report.diagnostics)
     ):
