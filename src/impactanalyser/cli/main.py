@@ -1,7 +1,10 @@
 """ImpactAnalyser command-line interface."""
 
 import json
+import subprocess
+import sys
 from enum import StrEnum
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated
 
@@ -58,6 +61,60 @@ def version() -> None:
 def version_info() -> None:
     """Print the installed version."""
     typer.echo(f"ImpactAnalyser {__version__}")
+
+
+def _launch(module: str, arguments: list[str]) -> None:
+    if find_spec(module) is None:
+        typer.echo(f"Cannot launch {module}: install the required project dependencies.", err=True)
+        raise typer.Exit(1)
+    try:
+        result = subprocess.run([sys.executable, "-m", module, *arguments], check=False)
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None
+    except OSError:
+        typer.echo(f"Cannot launch {module}.", err=True)
+        raise typer.Exit(1) from None
+    if result.returncode:
+        raise typer.Exit(result.returncode)
+
+
+@app.command()
+def serve(
+    port: Annotated[int, typer.Option(min=1, max=65535)] = 8000,
+) -> None:
+    """Launch the local FastAPI service on the loopback interface."""
+    _launch(
+        "uvicorn",
+        [
+            "impactanalyser.api.app:create_app",
+            "--factory",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+        ],
+    )
+
+
+@app.command()
+def ui(
+    port: Annotated[int, typer.Option(min=1, max=65535)] = 8501,
+) -> None:
+    """Launch the local Streamlit dashboard (requires the dashboard extra)."""
+    dashboard = Path(__file__).resolve().parents[1] / "ui" / "dashboard.py"
+    _launch(
+        "streamlit",
+        [
+            "run",
+            str(dashboard),
+            "--server.address",
+            "127.0.0.1",
+            "--server.port",
+            str(port),
+            "--browser.gatherUsageStats",
+            "false",
+        ],
+    )
 
 
 @app.command()

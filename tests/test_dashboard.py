@@ -1,0 +1,154 @@
+from pathlib import Path
+from subprocess import CompletedProcess
+
+import pytest
+from test_migration_planning import make_report
+from typer.testing import CliRunner
+
+from impactanalyser.api.service import ReportService
+from impactanalyser.cli import main
+from impactanalyser.core.models import Certainty
+from impactanalyser.history.models import BlastEdge, BlastNode, BlastPath, BlastRadius, Diagnostic
+from impactanalyser.ui.view_model import blast_chart, filter_impacts, impacts, summary
+
+DASHBOARD = Path(__file__).parents[1] / "src" / "impactanalyser" / "ui" / "dashboard.py"
+
+
+def _detail(case):
+    report = make_report(breaking=case == "breaking", additive=case == "additive")
+    if case == "breaking":
+        finding = report.findings[0]
+        edge = BlastEdge(
+            id="/edges/0",
+            source_id=finding.consumer_id,
+            target_id=finding.target_id,
+            relationship="reads",
+            certainty=Certainty.CONFIRMED,
+            evidence=finding.evidence,
+        )
+        report = report.model_copy(
+            update={
+                "graph": BlastRadius(
+                    nodes=[
+                        BlastNode(
+                            id=finding.target_id,
+                            name="email",
+                            kind="column",
+                            file="schema.sql",
+                            line=1,
+                        ),
+                        BlastNode(
+                            id=finding.consumer_id,
+                            name="read",
+                            kind="function",
+                            file="apps/billing/consumer.py",
+                            line=2,
+                        ),
+                    ],
+                    edges=[edge],
+                    paths=[
+                        BlastPath(
+                            finding_id="/findings/0",
+                            target_id=finding.target_id,
+                            consumer_id=finding.consumer_id,
+                            certainty=edge.certainty,
+                            edge_ids=[edge.id],
+                        )
+                    ],
+                )
+            }
+        )
+    if case in {"ambiguous", "oracle"}:
+        rule = "link.ambiguous" if case == "ambiguous" else "oracle.dynamic_sql"
+        report = report.model_copy(
+            update={
+                "coverage": "partial",
+                "diagnostics": [
+                    Diagnostic(rule_id=rule, reason="Unknown target", file="schema.sql", line=2),
+                    Diagnostic(
+                        rule_id=rule, reason="Unrelated baseline", file="legacy.sql", line=3
+                    ),
+                ],
+            }
+        )
+    return ReportService._detail(report, (True, True, True))
+
+
+def test_view_model_uses_witnessed_edges_and_source_paths():
+    detail = _detail("breaking")
+    (row,) = impacts(detail.report)
+    assert row.file == "apps/billing/consumer.py"
+    assert [hop.id for hop in row.hops] == ["/edges/0"]
+    assert filter_impacts([row], certainty="confirmed", path="BILLING") == [row]
+    assert filter_impacts([row], certainty="inferred") == []
+    assert filter_impacts([row], target="unrelated") == []
+    chart = blast_chart(detail.report, row.finding.target_id)
+    assert chart and len(chart["layer"][0]["data"]["values"]) == 1
+    points = chart["layer"][1]["data"]["values"]
+    assert [
+        (p["symbol"], p["x"], p["y"]) for p in points if p["certainty"] == "changed target"
+    ] == [(row.finding.target_id, 0.0, 0.0)]
+    assert summary(detail).confirmed == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "module", "host_flag", "port_flag"),
+    [
+        ("serve", "uvicorn", "--host", "--port"),
+        ("ui", "streamlit", "--server.address", "--server.port"),
+    ],
+)
+def test_launch_commands_bind_to_loopback(monkeypatch, command, module, host_flag, port_flag):
+    launched = []
+
+    def run(arguments, *, check):
+        launched.append(arguments)
+        return CompletedProcess(arguments, returncode=0)
+
+    monkeypatch.setattr(main, "find_spec", lambda _: True)
+    monkeypatch.setattr(main.subprocess, "run", run)
+    result = CliRunner().invoke(main.app, [command, "--port", "8123"])
+    assert result.exit_code == 0
+    (arguments,) = launched
+    assert arguments[1:3] == ["-m", module]
+    assert arguments[arguments.index(host_flag) + 1] == "127.0.0.1"
+    assert arguments[arguments.index(port_flag) + 1] == "8123"
+    assert CliRunner().invoke(main.app, [command, "--port", "0"]).exit_code == 2
+
+
+@pytest.mark.parametrize(
+    ("case", "metric", "value", "heading"),
+    [
+        ("breaking", "Confirmed impacts", "1", "Phased rollout"),
+        ("additive", "Safe additions", "1", "Safe additive fast path"),
+        ("ambiguous", "Unknown blind spots", "2", "Manual planning review"),
+        ("oracle", "Unknown blind spots", "2", "Manual planning review"),
+    ],
+)
+def test_dashboard_renders_report(case, metric, value, heading, monkeypatch, tmp_path):
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("IMPACTANALYSER_STORE_DIR", str(tmp_path))
+    monkeypatch.setenv("IMPACTANALYSER_REPOSITORY_ROOT", str(tmp_path))
+    app = AppTest.from_file(str(DASHBOARD), default_timeout=25)
+    detail = _detail(case)
+    app.session_state["active_report"] = detail
+    app.run()
+    assert not app.exception
+    assert next(item.value for item in app.metric if item.label == metric) == value
+    assert heading in [item.value for item in app.subheader]
+    assert [item.label for item in app.tabs] == [
+        "Blast radius & code",
+        "Manual-review gates",
+        "Grounded AI risk brief",
+        "Migration & verification",
+    ]
+    if case == "breaking":
+        assert app.get("vega_lite_chart") or app.get("arrow_vega_lite_chart")
+        assert any("schema.sql:1" in text.value for text in app.text)
+        assert any("Hop 1" in expander.label for expander in app.expander)
+    if case in {"ambiguous", "oracle"}:
+        assert len(detail.gates.in_scope) == 1
+        assert any("baseline diagnostics" in expander.label for expander in app.expander)
+        assert any("/diagnostics/0" in text.value for text in app.text)
