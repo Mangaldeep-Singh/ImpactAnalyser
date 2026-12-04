@@ -10,11 +10,14 @@ import typer
 from impactanalyser import __version__
 from impactanalyser.history.cli import app as history_app
 from impactanalyser.inventory import scan_repository
+from impactanalyser.migration.cli import agents_app, migration_app
 from impactanalyser.scanners.oracle.adapter import coverage_report
 from impactanalyser.scanners.python.scanner import scan_python_file
 
 app = typer.Typer(no_args_is_help=True, help="Analyze the impact of software changes.")
 app.add_typer(history_app, name="history")
+app.add_typer(agents_app, name="agents")
+app.add_typer(migration_app, name="migration")
 
 
 class OutputFormat(StrEnum):

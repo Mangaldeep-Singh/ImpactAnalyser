@@ -1,0 +1,162 @@
+import json
+from datetime import UTC, datetime
+from uuid import UUID
+
+from typer.testing import CliRunner
+
+from impactanalyser.agents import synthesize
+from impactanalyser.cli.main import app
+from impactanalyser.core.models import Certainty
+from impactanalyser.history.models import (
+    CompareReport,
+    Diagnostic,
+    FileDelta,
+    ImpactFinding,
+    SourceFindingEvidence,
+)
+from impactanalyser.migration import plan_migration, verify_migration
+
+
+def make_report(*, breaking=False, additive=False, unknown=False):
+    evidence = SourceFindingEvidence(
+        revision="head",
+        file="schema.sql",
+        line=1,
+        snippet="optional_column text",
+        rule_id="schema.append_nullable_column",
+        adapter="postgres",
+        certainty=Certainty.CONFIRMED,
+    )
+    return CompareReport(
+        requested_base="base",
+        requested_head="head",
+        branch=None,
+        base_tip_sha="a" * 40,
+        merge_base_sha="a" * 40,
+        head_sha="b" * 40,
+        report_id=UUID(int=2),
+        repository_id="fixture",
+        created_at=datetime.now(UTC),
+        coverage="partial" if unknown else "complete",
+        findings=[
+            ImpactFinding(
+                target_id="pg://public/t/column/email",
+                consumer_id="py://app:read",
+                rule_id="PG_REMOVED_COLUMN_READ",
+                certainty=Certainty.CONFIRMED,
+                confidence=1,
+                evidence=[evidence.model_copy(update={"revision": "base"}), evidence],
+            )
+        ]
+        if breaking
+        else [],
+        diagnostics=[Diagnostic(rule_id="oracle.dynamic_sql", reason="Target ambiguous")]
+        if unknown
+        else [],
+        safe_additions=[evidence] if additive else [],
+        files=[
+            FileDelta(
+                parent="a" * 40,
+                child="b" * 40,
+                kind="M",
+                old_path="schema.sql",
+                new_path="schema.sql",
+                old_blob="c" * 40,
+                new_blob="d" * 40,
+            )
+        ],
+    )
+
+
+def test_breaking_plan_phases_and_advisory_synthesis():
+    report = make_report(breaking=True)
+    plan = plan_migration(report, synthesize(report))
+    assert plan.strategy == "phased"
+    assert [step.phase for step in plan.steps] == [
+        "expand",
+        "backfill",
+        "validate",
+        "switch",
+        "observe",
+        "contract",
+    ]
+    assert all(step.rollback_trigger and step.checks for step in plan.steps)
+    assert plan.consumers == ("py://app:read",)
+    assert plan.advisory_finding_ids == ("/findings/0",)
+    assert verify_migration(report, plan).status == "pending"
+    assert verify_migration(report, plan, report).status == "failed"
+
+
+def test_additive_fast_path_needs_positive_complete_proof():
+    report = make_report(additive=True)
+    plan = plan_migration(report)
+    assert plan.strategy == "additive"
+    assert [step.phase for step in plan.steps] == ["expand", "validate"]
+    assert verify_migration(report, plan, report).status == "passed"
+    assert plan_migration(make_report()).strategy == "review"
+    assert plan_migration(report.model_copy(update={"files": []})).strategy == "review"
+
+
+def test_unknown_boundary_and_provenance_gates():
+    report = make_report(unknown=True, additive=True)
+    plan = plan_migration(report)
+    assert plan.strategy == "review"
+    assert any(gate.evidence_id == "/diagnostics/0" for gate in plan.manual_gates)
+    assert verify_migration(report, plan, report).status == "manual_review"
+    unrelated = report.model_copy(update={"merge_base_sha": "f" * 40})
+    assert verify_migration(report, plan, unrelated).status == "failed"
+    tampered = plan.model_copy(update={"manual_gates": ()})
+    assert verify_migration(report, tampered).status == "failed"
+
+
+def test_cli_summarize_plan_verify_formats_and_exit_codes(tmp_path):
+    report_file = tmp_path / "impact.json"
+    advisory_file = tmp_path / "summary.json"
+    plan_file = tmp_path / "plan.json"
+    report_file.write_text(make_report(additive=True).model_dump_json(), encoding="utf-8")
+    runner = CliRunner()
+    summary = runner.invoke(app, ["agents", "summarize", str(report_file), "--format", "json"])
+    assert summary.exit_code == 0
+    assert len(json.loads(summary.stdout)["specialists"]) == 3
+    advisory_file.write_text(summary.stdout, encoding="utf-8")
+    summarized_text = runner.invoke(app, ["agents", "summarize", str(report_file)])
+    assert summarized_text.exit_code == 0 and summarized_text.stdout.strip()
+    plan = runner.invoke(
+        app,
+        [
+            "migration",
+            "plan",
+            str(report_file),
+            "--synthesis",
+            str(advisory_file),
+            "--format",
+            "json",
+        ],
+    )
+    assert plan.exit_code == 0
+    assert json.loads(plan.stdout)["strategy"] == "additive"
+    plan_file.write_text(plan.stdout, encoding="utf-8")
+    plan_text = runner.invoke(app, ["migration", "plan", str(report_file)])
+    assert plan_text.exit_code == 0 and "Rollback trigger" in plan_text.stdout
+    unrelated = dict(json.loads(summary.stdout), report_id=str(UUID(int=3)))
+    advisory_file.write_text(json.dumps(unrelated), encoding="utf-8")
+    assert (
+        runner.invoke(
+            app, ["migration", "plan", str(report_file), "--synthesis", str(advisory_file)]
+        ).exit_code
+        == 1
+    )
+    args = ["migration", "verify", str(report_file), str(plan_file), "--observed", str(report_file)]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0
+    assert "Verification: passed" in result.stdout
+    tampered = dict(json.loads(plan.stdout), steps=[])
+    plan_file.write_text(json.dumps(tampered), encoding="utf-8")
+    result = runner.invoke(app, [*args, "--format", "json"])
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["status"] == "failed"
+    assert runner.invoke(app, ["migration", "plan", str(plan_file)]).exit_code == 1
+    assert (
+        runner.invoke(app, ["migration", "plan", str(report_file), "--format", "csv"]).exit_code
+        == 2
+    )

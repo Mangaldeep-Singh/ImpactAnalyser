@@ -1,0 +1,242 @@
+"""Build reviewable rollout plans from static comparison reports."""
+
+from enum import StrEnum
+from hashlib import sha256
+from typing import Literal
+from uuid import UUID
+
+from impactanalyser.agents import Synthesis, validate_synthesis
+from impactanalyser.core.models import Certainty
+from impactanalyser.history.models import CompareReport, HistoryRecord
+
+
+class Phase(StrEnum):
+    EXPAND = "expand"
+    BACKFILL = "backfill"
+    VALIDATE = "validate"
+    SWITCH = "switch"
+    OBSERVE = "observe"
+    CONTRACT = "contract"
+
+
+class Step(HistoryRecord):
+    phase: Phase
+    action: str
+    rollback_trigger: str
+    checks: tuple[str, ...]
+
+
+class Gate(HistoryRecord):
+    reason: str
+    evidence_id: str | None = None
+
+
+class MigrationPlan(HistoryRecord):
+    schema_version: Literal["1.0"] = "1.0"
+    report_id: UUID
+    report_digest: str
+    strategy: Literal["additive", "phased", "review"]
+    targets: tuple[str, ...]
+    consumers: tuple[str, ...]
+    evidence_ids: tuple[str, ...]
+    advisory_finding_ids: tuple[str, ...] = ()
+    manual_gates: tuple[Gate, ...]
+    steps: tuple[Step, ...]
+
+
+class Check(HistoryRecord):
+    name: str
+    status: Literal["passed", "failed", "manual", "pending"]
+    detail: str
+
+
+class VerificationReport(HistoryRecord):
+    schema_version: Literal["1.0"] = "1.0"
+    report_id: UUID
+    status: Literal["passed", "failed", "manual_review", "pending"]
+    checks: tuple[Check, ...]
+
+
+_PHASES = (
+    Step(
+        phase=Phase.EXPAND,
+        action="Introduce a compatible schema or interface beside the existing contract.",
+        rollback_trigger="Stop expansion on incompatible DDL, excessive locking or failed reads.",
+        checks=("Confirm old and new contracts coexist and existing consumer reads still pass.",),
+    ),
+    Step(
+        phase=Phase.BACKFILL,
+        action="Backfill in restartable batches and reconcile writes made during the rollout.",
+        rollback_trigger="Pause the backfill if reconciliation, throughput or lag exceeds limits.",
+        checks=("Reconcile counts, values, errors and replication lag.",),
+    ),
+    Step(
+        phase=Phase.VALIDATE,
+        action="Validate schema assertions and test every cited consumer against the new contract.",
+        rollback_trigger="Keep consumers on the original contract if validation fails.",
+        checks=("Verify compatibility, nullability, uniqueness and consumer readiness.",),
+    ),
+    Step(
+        phase=Phase.SWITCH,
+        action="Switch consumers incrementally while retaining the old read and write path.",
+        rollback_trigger="Restore the prior routing on increased errors, lag or data divergence.",
+        checks=("Confirm readiness and compare old and new reads during the switch.",),
+    ),
+    Step(
+        phase=Phase.OBSERVE,
+        action="Observe agreed health metrics through a defined compatibility window.",
+        rollback_trigger="Restore the prior routing if health or reconciliation checks regress.",
+        checks=("Confirm error rate, latency and data reconciliation meet agreed thresholds.",),
+    ),
+    Step(
+        phase=Phase.CONTRACT,
+        action="Retire the old contract after consumer readiness and manual release approval.",
+        rollback_trigger="Halt destructive changes if any legacy use or recovery gap remains.",
+        checks=("Confirm no legacy reads and verify the approved backup and restore procedure.",),
+    ),
+)
+
+
+def _additive_proof(report: CompareReport) -> bool:
+    changed_paths = {delta.new_path for delta in report.files}
+    if (
+        report.coverage != "complete"
+        or report.findings
+        or report.diagnostics
+        or not report.files
+        or not report.safe_additions
+        or any(delta.kind != "M" or not delta.new_path for delta in report.files)
+    ):
+        return False
+    return all(
+        proof.revision == "head"
+        and proof.rule_id == "schema.append_nullable_column"
+        and proof.certainty == Certainty.CONFIRMED
+        and proof.adapter in {"postgres", "oracle"}
+        and proof.file in changed_paths
+        for proof in report.safe_additions
+    )
+
+
+def plan_migration(report: CompareReport, synthesis: Synthesis | None = None) -> MigrationPlan:
+    advisory: tuple[str, ...] = ()
+    if synthesis is not None:
+        validate_synthesis(report, synthesis)
+        advisory = tuple(
+            sorted(
+                {
+                    claim.finding_id
+                    for specialist in synthesis.specialists
+                    for claim in specialist.claims
+                }
+            )
+        )
+    return _plan(report, advisory)
+
+
+def _plan(report: CompareReport, advisory: tuple[str, ...]) -> MigrationPlan:
+    gates = [
+        Gate(
+            reason=f"Resolve {diagnostic.rule_id} before advancing.",
+            evidence_id=f"/diagnostics/{i}",
+        )
+        for i, diagnostic in enumerate(report.diagnostics)
+    ]
+    gates.extend(
+        Gate(reason="Review the uncertainty in this dependency.", evidence_id=f"/findings/{i}")
+        for i, finding in enumerate(report.findings)
+        if finding.certainty != Certainty.CONFIRMED
+    )
+    if report.coverage == "partial":
+        gates.append(Gate(reason="Complete the missing analysis or obtain manual risk acceptance."))
+    strategy: Literal["additive", "phased", "review"]
+    steps: tuple[Step, ...]
+    if report.findings:
+        strategy, steps = "phased", _PHASES
+    elif _additive_proof(report):
+        strategy, steps = "additive", (_PHASES[0], _PHASES[2])
+    else:
+        strategy, steps = "review", ()
+        gates.append(Gate(reason="Establish the change class before selecting a rollout path."))
+    evidence_ids = (
+        tuple(f"/safe_additions/{i}" for i in range(len(report.safe_additions)))
+        if strategy == "additive"
+        else tuple(f"/findings/{i}" for i in range(len(report.findings)))
+    )
+    return MigrationPlan(
+        report_id=report.report_id,
+        report_digest=sha256(report.model_dump_json().encode()).hexdigest(),
+        strategy=strategy,
+        targets=tuple(sorted({finding.target_id for finding in report.findings})),
+        consumers=tuple(sorted({finding.consumer_id for finding in report.findings})),
+        evidence_ids=evidence_ids,
+        advisory_finding_ids=advisory,
+        manual_gates=tuple(gates),
+        steps=steps,
+    )
+
+
+def verify_migration(
+    report: CompareReport, plan: MigrationPlan, observed: CompareReport | None = None
+) -> VerificationReport:
+    """Check plan integrity and optional post-change comparator evidence."""
+    valid_refs = {f"/findings/{i}" for i in range(len(report.findings))}
+    valid = set(plan.advisory_finding_ids) <= valid_refs and plan == _plan(
+        report, tuple(sorted(set(plan.advisory_finding_ids)))
+    )
+    checks: list[Check] = [
+        Check(
+            name="preflight.plan_contract",
+            status="passed" if valid else "failed",
+            detail="Verify the plan, phases and review gates against the input report.",
+        )
+    ]
+    if valid:
+        checks.extend(
+            Check(name="preflight.manual_review", status="manual", detail=gate.reason)
+            for gate in plan.manual_gates
+        )
+        checks.append(_observe(report, plan, observed))
+    statuses = {check.status for check in checks}
+    status: Literal["passed", "failed", "manual_review", "pending"]
+    if "failed" in statuses:
+        status = "failed"
+    elif "manual" in statuses:
+        status = "manual_review"
+    elif "pending" in statuses:
+        status = "pending"
+    else:
+        status = "passed"
+    return VerificationReport(report_id=report.report_id, status=status, checks=tuple(checks))
+
+
+def _observe(report: CompareReport, plan: MigrationPlan, observed: CompareReport | None) -> Check:
+    name = "post_step.source_contract"
+    if observed is None:
+        return Check(name=name, status="pending", detail="Supply a post-change comparison report.")
+    if (
+        observed.repository_id != report.repository_id
+        or observed.merge_base_sha != report.merge_base_sha
+    ):
+        return Check(name=name, status="failed", detail="Observed report has unrelated provenance.")
+    if observed.coverage != "complete" or observed.diagnostics:
+        return Check(
+            name=name, status="manual", detail="Observed coverage leaves unresolved evidence."
+        )
+    if observed.findings:
+        return Check(
+            name=name, status="failed", detail="Observed source still has impact findings."
+        )
+    if (
+        plan.strategy == "additive"
+        and _additive_proof(observed)
+        and observed.head_sha == report.head_sha
+    ):
+        return Check(
+            name=name, status="passed", detail="Observed head meets the additive source contract."
+        )
+    return Check(
+        name=name,
+        status="manual",
+        detail="Review schema assertions and consumer readiness before rollout.",
+    )
