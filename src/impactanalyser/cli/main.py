@@ -62,11 +62,32 @@ def version_info() -> None:
 
 @app.command()
 def scan_python(
-    path: Annotated[Path, typer.Argument(exists=True, file_okay=True, dir_okay=False)],
-    repository_root: Annotated[Path, typer.Option("--root", help="Repository root")] = Path("."),
+    path: Path,
+    repository_root: Annotated[
+        Path | None, typer.Option("--root", help="Repository root (defaults to cwd or file parent)")
+    ] = None,
 ) -> None:
     """Extract Python class and function definitions from one file."""
-    nodes = scan_python_file(path, repository_root)
+    try:
+        file = path.resolve()
+        root = (repository_root if repository_root is not None else Path.cwd()).resolve()
+        if not file.is_relative_to(root):
+            if repository_root is not None:
+                typer.echo(
+                    f"Cannot scan Python: file is outside the specified root: {path}", err=True
+                )
+                raise typer.Exit(1)
+            root = file.parent
+        nodes = scan_python_file(file, root)
+    except FileNotFoundError as exc:
+        typer.echo(f"Cannot scan Python: file not found: {path}", err=True)
+        raise typer.Exit(1) from exc
+    except (OSError, UnicodeError, RuntimeError) as exc:
+        typer.echo(f"Cannot scan Python: cannot read file: {path}", err=True)
+        raise typer.Exit(1) from exc
+    except SyntaxError as exc:
+        typer.echo(f"Cannot scan Python: syntax error at line {exc.lineno}: {path}", err=True)
+        raise typer.Exit(1) from exc
     typer.echo(json.dumps([node.model_dump() for node in nodes], indent=2))
 
 
