@@ -103,6 +103,15 @@ def test_additive_fast_path_needs_positive_complete_proof():
 
 def test_unknown_boundary_and_provenance_gates():
     report = make_report(unknown=True, additive=True)
+    report = report.model_copy(
+        update={
+            "diagnostics": [
+                Diagnostic(
+                    rule_id="oracle.dynamic_sql", reason="Target ambiguous", file="schema.sql"
+                )
+            ]
+        }
+    )
     plan = plan_migration(report)
     assert plan.strategy == "review"
     assert any(gate.evidence_id == "/diagnostics/0" for gate in plan.manual_gates)
@@ -111,6 +120,38 @@ def test_unknown_boundary_and_provenance_gates():
     assert verify_migration(report, plan, unrelated).status == "failed"
     tampered = plan.model_copy(update={"manual_gates": ()})
     assert verify_migration(report, tampered).status == "failed"
+
+
+def test_added_migration_with_safe_proof_retains_unrelated_manual_gates():
+    report = make_report(additive=True, unknown=True)
+    report = report.model_copy(
+        update={
+            "files": [report.files[0].model_copy(update={"kind": "A", "old_path": None})],
+            "diagnostics": [
+                Diagnostic(rule_id="link.ambiguous", reason="Target ambiguous", file="query.sql"),
+                Diagnostic(
+                    rule_id="link.unresolved",
+                    reason="Unresolved migration reference",
+                    revision="head",
+                    file="schema.sql",
+                    line=1,
+                ),
+            ],
+        }
+    )
+    plan = plan_migration(report, synthesize(report))
+    assert plan.strategy == "additive"
+    assert plan.advisory_finding_ids == ()
+    assert {gate.evidence_id for gate in plan.manual_gates} >= {"/diagnostics/0", "/diagnostics/1"}
+    assert verify_migration(report, plan).status == "manual_review"
+    extra = report.files[0].model_copy(update={"new_path": "another.sql"})
+    assert plan_migration(report.model_copy(update={"files": [*report.files, extra]})).strategy == (
+        "review"
+    )
+    ambiguous = report.diagnostics[-1].model_copy(update={"rule_id": "link.ambiguous"})
+    assert plan_migration(report.model_copy(update={"diagnostics": [ambiguous]})).strategy == (
+        "review"
+    )
 
 
 def test_cli_summarize_plan_verify_formats_and_exit_codes(tmp_path):

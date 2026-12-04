@@ -49,6 +49,8 @@ def summarize(report: Path, format: OutputFormat = OutputFormat.TEXT) -> None:
             typer.echo(f"  [{claim.certainty.value}] {claim.statement} ({claim.finding_id})")
     if summary.omitted_findings:
         typer.echo(f"Omitted findings: {summary.omitted_findings}")
+    if summary.omitted_diagnostics:
+        typer.echo(f"Omitted diagnostics: {summary.omitted_diagnostics}")
 
 
 @migration_app.command("plan")

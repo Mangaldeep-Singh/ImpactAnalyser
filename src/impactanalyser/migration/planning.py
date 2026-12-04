@@ -99,13 +99,22 @@ _PHASES = (
 
 def _additive_proof(report: CompareReport) -> bool:
     changed_paths = {delta.new_path for delta in report.files}
+    proof_locations = {(proof.file, proof.line) for proof in report.safe_additions}
     if (
-        report.coverage != "complete"
-        or report.findings
-        or report.diagnostics
+        report.findings
         or not report.files
         or not report.safe_additions
-        or any(delta.kind != "M" or not delta.new_path for delta in report.files)
+        or any(delta.kind not in {"A", "M"} or not delta.new_path for delta in report.files)
+        or {proof.file for proof in report.safe_additions} != changed_paths
+        or any(
+            diagnostic.revision != "base"
+            and diagnostic.file in changed_paths
+            and not (
+                diagnostic.rule_id == "link.unresolved"
+                and (diagnostic.file, diagnostic.line) in proof_locations
+            )
+            for diagnostic in report.diagnostics
+        )
     ):
         return False
     return all(
@@ -128,6 +137,7 @@ def plan_migration(report: CompareReport, synthesis: Synthesis | None = None) ->
                     claim.finding_id
                     for specialist in synthesis.specialists
                     for claim in specialist.claims
+                    if claim.finding_id.startswith("/findings/")
                 }
             )
         )
