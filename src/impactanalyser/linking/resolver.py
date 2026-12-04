@@ -170,7 +170,7 @@ def _select(
     return line, statement, bindings
 
 
-def _embedded(ref: SymbolReference, index: _Index) -> list[SymbolReference]:
+def _embedded(ref: SymbolReference, index: _Index) -> tuple[list[SymbolReference], bool]:
     """Bind SELECT projections and filters within one explicit table/alias scope."""
     source = re.sub(r"%\([A-Za-z_][A-Za-z_0-9]*\)s", "?", ref.symbol)
     pg = _select(source, "postgres")
@@ -185,13 +185,13 @@ def _embedded(ref: SymbolReference, index: _Index) -> list[SymbolReference]:
         )
     ]
     if len(candidates) > 1:
-        return []
+        return [], True
     if candidates:
         dialect, parsed = candidates[0]
     elif pg is not None:
         dialect, parsed = "pg", pg
     else:
-        return []
+        return [], True
     statement_line, statement, bindings = parsed
     fold = oracle_identifier if dialect == "oracle" else postgres_identifier
     observations: list[tuple[str, str, str | None, str, exp.Expression]] = [
@@ -203,10 +203,12 @@ def _embedded(ref: SymbolReference, index: _Index) -> list[SymbolReference]:
         if isinstance(projection, exp.Alias)
         for name, quoted in [identifier(projection.args.get("alias"))]
     }
+    incomplete = False
     for column in statement.find_all(exp.Column):
         name, quoted = identifier(column.this)
         qualifier, qq = identifier(column.args.get("table"))
         if not name or column.catalog or column.db:
+            incomplete = True
             continue
         if (
             not qualifier
@@ -216,8 +218,10 @@ def _embedded(ref: SymbolReference, index: _Index) -> list[SymbolReference]:
             continue
         visible = fold(qualifier, quoted=qq)
         if qualifier and visible not in bindings:
+            incomplete = True
             continue
         if not qualifier and len(bindings) != 1:
+            incomplete = True
             continue
         table, namespace, _ = bindings[visible] if qualifier else next(iter(bindings.values()))
         observations.append((fold(name, quoted=quoted), "column", namespace, table, column))
@@ -255,7 +259,7 @@ def _embedded(ref: SymbolReference, index: _Index) -> list[SymbolReference]:
                 }
             )
         )
-    return result
+    return result, incomplete
 
 
 def _candidates(
@@ -399,8 +403,8 @@ def link_adapters(results: Iterable[AdapterResult]) -> LinkedSnapshot:
     diagnostics: list[LinkDiagnostic] = []
     for ref, peers, remote in refs:
         if ref.expected_types == ["sql_statement"]:
-            expanded = _embedded(ref, index)
-            if not expanded:
+            expanded, incomplete = _embedded(ref, index)
+            if incomplete:
                 diagnostics.append(LinkDiagnostic("unsupported_sql", ref, ()))
             for bound in expanded:
                 _resolve(index, bound, peers, remote, edges, diagnostics)

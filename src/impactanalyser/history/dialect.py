@@ -80,4 +80,6 @@ def source_dialect(name: str, source: str, sources: dict[str, str], framework: s
                     markers.add("oracle")
                 if _POSTGRES.search(sibling):
                     markers.add("postgres")
-    return next(iter(markers)) if len(markers) == 1 else "unknown"
+    if len(markers) > 1:
+        return "conflict"
+    return next(iter(markers), "unknown")

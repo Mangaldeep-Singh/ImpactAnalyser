@@ -18,7 +18,7 @@ from impactanalyser.core.identifiers import (
     postgres_column_id,
     postgres_object_id,
 )
-from impactanalyser.core.models import AdapterResult, DependencyEdge, DependencyNode
+from impactanalyser.core.models import AdapterResult, Certainty, DependencyEdge, DependencyNode
 from impactanalyser.core.sql_source import identifier, relation, sql_statements
 from impactanalyser.history.alterations import migration_changes
 from impactanalyser.history.models import Diagnostic
@@ -232,6 +232,11 @@ def compare_sources(
     graph = DependencyGraph()
     for node in base.linked.nodes:
         graph.add_node(node)
+    synonym_columns: dict[str, list[str]] = defaultdict(list)
+    for target_id in changes:
+        if target_id.startswith("oracle://") and "/column/" in target_id:
+            table_id = target_id.rsplit("/column/", 1)[0] + "/table"
+            synonym_columns[table_id].append(target_id)
     witnesses = {}
     for edge in base.linked.edges:
         old_file = edge.evidence[0].file
@@ -251,6 +256,21 @@ def compare_sources(
             )
             graph.add_edge(joint)
             witnesses[joint.model_dump_json()] = pair
+            if any(item.rule_id == "oracle.synonym" for item in edge.evidence):
+                for column_id in synonym_columns.get(edge.target_id, []):
+                    # A synonym exposes the table contract, without proving a column read.
+                    projected = joint.model_copy(
+                        update={
+                            "target_id": column_id,
+                            "relationship": "exposes_column",
+                            "certainty": Certainty.UNKNOWN
+                            if joint.certainty == Certainty.UNKNOWN
+                            else Certainty.INFERRED,
+                            "confidence": min(joint.confidence, 0.5),
+                        }
+                    )
+                    graph.add_edge(projected)
+                    witnesses[projected.model_dump_json()] = pair
     findings: list[dict[str, object]] = []
     for key, change in sorted(changes.items()):
         target = before[key]

@@ -3,27 +3,38 @@
 import ast
 import re
 from collections.abc import Iterator
+from graphlib import CycleError, TopologicalSorter
 from pathlib import PurePosixPath
 from urllib.parse import quote, unquote
 
 from impactanalyser.core.identifiers import oracle_identifier, postgres_identifier
-from impactanalyser.core.models import AdapterResult, DependencyNode, SymbolReference
+from impactanalyser.core.models import (
+    AdapterResult,
+    Certainty,
+    DependencyNode,
+    SymbolReference,
+    UnknownBoundary,
+)
 from impactanalyser.scanners.oracle.source import analyze_oracle
 from impactanalyser.scanners.sql.postgres import analyze_postgres
 
 
-def _ordered(results: list[AdapterResult], sources: dict[str, str]) -> Iterator[DependencyNode]:
+def _ordered(
+    results: list[AdapterResult], sources: dict[str, str], boundaries: list[UnknownBoundary]
+) -> Iterator[DependencyNode]:
     files: dict[str, list[DependencyNode]] = {}
     revisions: dict[tuple[str, str], str] = {}
     parents: dict[str, tuple[str, ...]] = {}
+    invalid: set[str] = set()
     for result in results:
         for node in result.nodes:
             if node.node_type != "migration_operation":
                 continue
             name = node.source_file
             files.setdefault(name, []).append(node)
-            if not name.endswith(".py") or name in parents:
-                continue
+    for name in sources:
+        if name.endswith(".py") and "/alembic/versions/" in "/" + name:
+            folder = str(PurePosixPath(name).parent)
             try:
                 tree = ast.parse(sources[name])
                 values = {
@@ -31,30 +42,73 @@ def _ordered(results: list[AdapterResult], sources: dict[str, str]) -> Iterator[
                     for stmt in tree.body
                     if isinstance(stmt, ast.Assign)
                     for target in stmt.targets
+                    if isinstance(stmt, ast.Assign)
                     if isinstance(target, ast.Name) and target.id in {"revision", "down_revision"}
                 }
+                values.update(
+                    {
+                        stmt.target.id: ast.literal_eval(stmt.value)
+                        for stmt in tree.body
+                        if isinstance(stmt, ast.AnnAssign)
+                        and isinstance(stmt.target, ast.Name)
+                        and stmt.target.id in {"revision", "down_revision"}
+                        and stmt.value is not None
+                    }
+                )
             except (SyntaxError, ValueError, RecursionError):
-                values = {}
+                invalid.add(folder)
+                continue
             revision, previous = values.get("revision"), values.get("down_revision")
             if isinstance(revision, str):
-                revisions[(str(PurePosixPath(name).parent), revision)] = name
+                if (folder, revision) in revisions:
+                    invalid.add(folder)
+                revisions[(folder, revision)] = name
             parents[name] = tuple(
                 value
                 for value in (previous if isinstance(previous, tuple) else (previous,))
                 if isinstance(value, str)
             )
+    streams: dict[str, dict[str, tuple[str, ...]]] = {}
+    for name, previous in parents.items():
+        folder = str(PurePosixPath(name).parent)
+        if any((folder, parent) not in revisions for parent in previous):
+            invalid.add(folder)
+        streams.setdefault(folder, {})[name] = tuple(
+            revisions[(folder, parent)] for parent in previous if (folder, parent) in revisions
+        )
+    for folder, graph in streams.items():
+        try:
+            tuple(TopologicalSorter(graph).static_order())
+        except CycleError:
+            invalid.add(folder)
+    for name in sorted(files):
+        if name.endswith(".py") and str(PurePosixPath(name).parent) in invalid:
+            entry = files.pop(name)[0].evidence[0]
+            boundaries.append(
+                UnknownBoundary(
+                    reason="Alembic revision ordering is incomplete or ambiguous",
+                    evidence=[
+                        entry.model_copy(
+                            update={
+                                "rule_id": "migration.revision_order",
+                                "certainty": Certainty.UNKNOWN,
+                            }
+                        )
+                    ],
+                )
+            )
     done: set[str] = set()
     visiting: set[str] = set()
 
     def visit(name: str) -> Iterator[DependencyNode]:
-        if name in done or name in visiting or name not in files:
+        if name in done or name in visiting or (name not in files and name not in parents):
             return
         visiting.add(name)
         for previous in parents.get(name, ()):
             prior = revisions.get((str(PurePosixPath(name).parent), previous))
             if prior:
                 yield from visit(prior)
-        for operation in files[name]:
+        for operation in files.get(name, []):
             if operation.metadata["operation"] == "include":
                 target = PurePosixPath(operation.metadata["target"])
                 if not target.is_absolute() and ".." not in target.parts and not target.drive:
@@ -72,6 +126,7 @@ def _ordered(results: list[AdapterResult], sources: dict[str, str]) -> Iterator[
         return (
             0 if name.endswith((".yaml", ".yml")) else 1,
             str(PurePosixPath(name).parent),
+            bool(re.match(r"R__", PurePosixPath(name).name, re.I)),
             version,
             name,
         )
@@ -106,7 +161,8 @@ def _node(
 def replay_schema(results: list[AdapterResult], sources: dict[str, str]) -> AdapterResult:
     nodes: dict[str, DependencyNode] = {}
     refs: dict[str, list[SymbolReference]] = {}
-    for operation in _ordered(results, sources):
+    boundaries: list[UnknownBoundary] = []
+    for operation in _ordered(results, sources, boundaries):
         meta = operation.metadata
         kind = meta["operation"]
         identity = meta.get("target_id")
@@ -117,8 +173,27 @@ def replay_schema(results: list[AdapterResult], sources: dict[str, str]) -> Adap
             result = extract("\n" * (line - 1) + sql, operation.source_file)
             for node in result.nodes:
                 if node.node_type in {"table", "column", "view", "synonym"}:
+                    references = [r for r in result.references if r.source_id == node.id]
+                    if meta.get("declaration_anchored"):
+                        node = _node(operation, sources, node.id, node.node_type, line)
+                        references = [
+                            ref.model_copy(
+                                update={
+                                    "evidence": [
+                                        item.model_copy(
+                                            update={
+                                                "line": line,
+                                                "snippet": operation.evidence[0].snippet,
+                                            }
+                                        )
+                                        for item in ref.evidence
+                                    ]
+                                }
+                            )
+                            for ref in references
+                        ]
                     nodes[node.id] = node
-                    refs[node.id] = [r for r in result.references if r.source_id == node.id]
+                    refs[node.id] = references
             continue
         if not isinstance(identity, str):
             continue
@@ -170,5 +245,7 @@ def replay_schema(results: list[AdapterResult], sources: dict[str, str]) -> Adap
                 column_id = f"{parent}/column/{value}"
                 nodes[column_id] = _node(operation, sources, column_id, "column", at)
     return AdapterResult(
-        nodes=list(nodes.values()), references=[ref for key in nodes for ref in refs.get(key, ())]
+        nodes=list(nodes.values()),
+        references=[ref for key in nodes for ref in refs.get(key, ())],
+        boundaries=boundaries,
     )

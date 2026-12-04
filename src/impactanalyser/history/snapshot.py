@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from impactanalyser.core.models import AdapterResult
+from impactanalyser.core.observations import Observations
 from impactanalyser.history.dialect import source_dialect
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.models import Diagnostic
@@ -66,6 +67,10 @@ def _analyze(
     if suffix in {".pks", ".pkb", ".pls"} or (suffix == ".sql" and dialect == "oracle"):
         return analyze_oracle(source, name)
     if suffix == ".sql":
+        if dialect == "conflict":
+            observations = Observations("snapshot", name, source)
+            observations.unknown(1, "snapshot.dialect_conflict", "Conflicting SQL dialect signals")
+            return observations.result()
         return analyze_postgres(source, name)
     if _is_openapi(source, path):
         return analyze_openapi(source, name)

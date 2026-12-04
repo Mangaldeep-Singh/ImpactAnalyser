@@ -1,4 +1,7 @@
+import pytest
+
 from impactanalyser.history.alterations import safe_additions
+from impactanalyser.history.impact import compare_sources
 from impactanalyser.history.models import FileDelta
 from impactanalyser.history.replay import replay_schema
 from impactanalyser.history.snapshot import SourceSnapshot, _analyze
@@ -127,3 +130,91 @@ def test_conflicting_migration_dialect_is_unresolved():
     result = _analyze("CREATE TABLE x.t (id NUMBER, payload JSONB);", "flyway/V1__mixed.sql", {})
     assert result is not None
     assert [b.evidence[0].rule_id for b in result.boundaries] == ["migration.dialect"]
+
+
+def test_conflicting_plain_sql_is_not_routed_to_postgres():
+    result = _analyze("CREATE TABLE x.t (payload JSONB);", "oracle/mixed.sql", {})
+    assert not result.nodes
+    assert result.boundaries[0].evidence[0].rule_id == "snapshot.dialect_conflict"
+
+
+def test_oracle_synonym_exposes_changed_column_contract_as_inferred():
+    base = {
+        "oracle/flyway/V1__base.sql": "CREATE TABLE HR.FEE (RATE NUMBER);",
+        "oracle/flyway/V2__alias.sql": "CREATE SYNONYM HR.FEE_ALIAS FOR HR.FEE;",
+    }
+    head = {**base, "oracle/flyway/V3__modify.sql": "ALTER TABLE HR.FEE MODIFY (RATE NUMBER(8,4));"}
+    findings, _ = compare_sources(_snapshot(base), _snapshot(head))
+    assert any(
+        f["consumer_id"] == "oracle://HR/FEE_ALIAS/synonym"
+        and f["target_id"] == "oracle://HR/FEE/column/RATE"
+        and f["certainty"] == "inferred"
+        for f in findings
+    )
+
+
+def test_flyway_skips_undo_and_runs_repeatables_after_versioned_migrations():
+    result = _snapshot(
+        {
+            "postgres/flyway/V1__base.sql": (
+                "CREATE TABLE billing.t (id integer); "
+                "CREATE VIEW billing.v AS SELECT id FROM billing.t;"
+            ),
+            "postgres/flyway/U2__undo.sql": "DROP TABLE billing.t;",
+            "postgres/flyway/R__view.sql": (
+                "CREATE OR REPLACE VIEW billing.v AS SELECT id FROM billing.t;"
+            ),
+        }
+    )
+    nodes = {n.id: n for n in result.linked.nodes}
+    assert "pg://billing/t/table" in nodes
+    assert nodes["pg://billing/v/view"].source_file.endswith("R__view.sql")
+
+
+@pytest.mark.parametrize("parent", ["missing", "child"])
+def test_alembic_invalid_revision_graph_is_diagnostic(parent):
+    result = _snapshot(
+        {
+            "postgres/alembic/versions/a.py": (
+                f'revision: str = "child"\ndown_revision: str = "{parent}"\n'
+                "def upgrade():\n"
+                '    op.create_table("t", sa.Column("id", sa.Integer()), schema="billing")'
+            ),
+        }
+    )
+    assert "pg://billing/t/table" not in {n.id for n in result.linked.nodes}
+    assert any(
+        b.evidence[0].rule_id == "migration.revision_order" for b in result.linked.boundaries
+    )
+
+
+def test_alembic_dead_operations_and_non_column_factory_are_conservative():
+    sources = {
+        "postgres/alembic/versions/a.py": '''
+revision: str = "base"
+down_revision: str | None = None
+def upgrade():
+    op.execute(
+        """
+CREATE TABLE billing.t (id integer);
+"""
+    )
+''',
+        "postgres/alembic/versions/b.py": """
+revision: str = "next"
+down_revision: str = "base"
+def upgrade():
+    if False:
+        op.drop_column("t", "id", schema="billing")
+    op.add_column("t", make_column("other", make_type()), schema="billing")
+""",
+    }
+    result = _snapshot(sources)
+    nodes = {n.id: n for n in result.linked.nodes}
+    evidence = nodes["pg://billing/t/column/id"].evidence[0]
+    assert evidence.line == 7
+    assert "pg://billing/t/column/other" not in nodes
+    assert any(
+        b.evidence[0].rule_id == "migration.alembic_control_flow" for b in result.linked.boundaries
+    )
+    assert not any(n.metadata.get("nullable_addition") for n in result.linked.nodes)

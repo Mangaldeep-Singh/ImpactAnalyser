@@ -43,6 +43,19 @@ CREATE TABLE analytics.accounts(id int, status_flag text);"""
     }
 
 
+def test_unqualified_join_projection_retains_coverage_gap():
+    schema = analyze_postgres(
+        "CREATE TABLE billing.a (id int); CREATE TABLE billing.b (id int);", "schema.sql"
+    )
+    query = analyze_python(
+        'cur.execute("SELECT id FROM billing.a a JOIN billing.b b ON a.id = b.id")',
+        Path("query.py"),
+    )
+    linked = link_adapters([schema, query])
+    assert any(d.reason == "unsupported_sql" for d in linked.diagnostics)
+    assert any(edge.target_id == "pg://billing/a/table" for edge in linked.edges)
+
+
 def test_reassigned_and_shadowed_sql_names_are_not_resolved():
     source = """QUERY = "SELECT id FROM billing.accounts"
 def first(cur, QUERY):

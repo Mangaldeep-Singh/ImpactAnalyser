@@ -92,8 +92,9 @@ _ORACLE_MODIFY_COLUMN = re.compile(
     re.I,
 )
 _ORACLE_SYNONYM = re.compile(
-    rf"CREATE\s+(?:OR\s+REPLACE\s+)?SYNONYM\s+{_ORACLE_IDENTIFIER}\s*\.\s*"
-    rf"{_ORACLE_IDENTIFIER}\s+FOR\s+{_ORACLE_IDENTIFIER}\s*\.\s*{_ORACLE_IDENTIFIER}",
+    rf"CREATE\s+(?:OR\s+REPLACE\s+)?SYNONYM\s+(?:{_ORACLE_IDENTIFIER})\s*\.\s*"
+    rf"(?:{_ORACLE_IDENTIFIER})\s+FOR\s+(?:{_ORACLE_IDENTIFIER})\s*\.\s*"
+    rf"(?:{_ORACLE_IDENTIFIER})",
     re.I,
 )
 
@@ -115,7 +116,12 @@ def analyze_migration(
     elif framework == "alembic":
         _alembic(out, owner, dialect)
     elif framework in {"flyway", "liquibase"} and file.lower().endswith(".sql"):
-        _sql(out, owner, source, 1, dialect)
+        phase = (
+            "downgrade"
+            if framework == "flyway" and re.match(r"U[0-9._]+__", file.rsplit("/", 1)[-1], re.I)
+            else "forward"
+        )
+        _sql(out, owner, source, 1, dialect, phase=phase)
     else:
         out.unknown(1, "migration.format", "Unsupported migration format")
     return out.result()
@@ -152,6 +158,13 @@ def _literal(node: ast.AST | None) -> str:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
 
 
+def _column_constructor(call: ast.Call) -> bool:
+    return (
+        isinstance(call.func, ast.Name) and call.func.id == "Column"
+        or isinstance(call.func, ast.Attribute) and call.func.attr == "Column"
+    )
+
+
 def _alembic(out: Observations, owner: str, dialect: str) -> None:
     try:
         tree = ast.parse(out.source)
@@ -159,24 +172,36 @@ def _alembic(out: Observations, owner: str, dialect: str) -> None:
         line = (exc.lineno if isinstance(exc, SyntaxError) else None) or 1
         out.unknown(line, "migration.syntax", "Invalid Alembic revision")
         return
-    pending: list[tuple[ast.AST, str]] = [(tree, "unknown")]
-    while pending:
-        node, phase = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in {
-            "upgrade",
-            "downgrade",
-        }:
-            phase = node.name
-        pending.extend((child, phase) for child in reversed(list(ast.iter_child_nodes(node))))
+    direct_calls = {
+        statement.value: function.name
+        for function in tree.body
+        if isinstance(function, ast.FunctionDef) and function.name in {"upgrade", "downgrade"}
+        for statement in function.body
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
+    }
+    for node in sorted(
+        (item for item in ast.walk(tree) if isinstance(item, ast.Call)),
+        key=lambda call: (call.lineno, call.col_offset),
+    ):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
         if not isinstance(node.func.value, ast.Name) or node.func.value.id != "op":
+            continue
+        phase = direct_calls.get(node)
+        if phase is None:
+            out.unknown(
+                node.lineno, "migration.alembic_control_flow", "Operation execution is uncertain"
+            )
             continue
         name = node.func.attr
         first = node.args[0] if node.args else None
         if name == "execute":
             if sql := _literal(first):
-                _sql(out, owner, sql, node.lineno, dialect, anchor=True, phase=phase)
+                assert isinstance(first, ast.Constant)
+                segment = ast.get_source_segment(out.source, first) or ""
+                quote_start = re.match(r"""[rRuU]?(?:'''|\"\"\")""", segment)
+                exact = quote_start is not None and segment[quote_start.end() : -3] == sql
+                _sql(out, owner, sql, first.lineno, dialect, anchor=not exact, phase=phase)
             else:
                 out.unknown(node.lineno, "migration.dynamic_sql", "Alembic execute is not literal")
         elif name in _ALEMBIC:
@@ -189,13 +214,13 @@ def _alembic(out: Observations, owner: str, dialect: str) -> None:
                     for arg in columns
                     if isinstance(arg, ast.Call)
                     and arg.args
-                    and isinstance(arg.func, ast.Attribute)
-                    and arg.func.attr == "Column"
+                    and _column_constructor(arg)
                     and _literal(arg.args[0])
                 ]
                 if name == "add_column" and isinstance(second, ast.Call):
                     details["nullable_addition"] = (
-                        all(
+                        _column_constructor(second)
+                        and all(
                             kw.arg == "nullable"
                             and isinstance(kw.value, ast.Constant)
                             and kw.value.value is True
@@ -204,6 +229,11 @@ def _alembic(out: Observations, owner: str, dialect: str) -> None:
                         and len(second.args) == 2
                     )
             if name == "add_column" and isinstance(second, ast.Call) and second.args:
+                if not _column_constructor(second):
+                    out.unknown(
+                        node.lineno, "migration.target_unknown", "Unrecognized column declaration"
+                    )
+                    continue
                 details["column"] = _literal(second.args[0])
             elif name in {"drop_column", "alter_column"}:
                 details["column"] = _literal(second)
@@ -398,6 +428,7 @@ def _sql(
                 at,
                 phase=phase,
                 declaration_sql=statement,
+                declaration_anchored=anchor,
                 dialect=dialect,
             )
             continue
@@ -526,6 +557,7 @@ def _sql(
                         at,
                         phase=phase,
                         declaration_sql=statement if action in {"create", "replace"} else "",
+                        declaration_anchored=anchor,
                         dialect=dialect,
                         target_id=_target_id(
                             dialect,
