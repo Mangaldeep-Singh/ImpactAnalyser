@@ -136,3 +136,26 @@ findings, zero additive findings and one safe addition, three account-cleanup
 findings with zero confirmed matches for the ambiguous query, and nine inferred
 Oracle fee findings. The fee report contains view, synonym and anchored package
 dependencies plus all four requested dynamic SQL and DB-link markers.
+
+## 2026-12-04 — Wave 3 / ClearLedger workflow follow-up
+
+Commits `a6283f8` and `1cb5e63` add grounded diagnostic citations to offline
+synthesis and scope additive planning to positively verified changes. Diagnostics
+remain manual gates. Regenerate older synthesis artifacts for reports with
+diagnostics so their citations satisfy the current grounding contract.
+
+Independent review of `4a50c07..1cb5e63` reproduced surviving findings masked
+by partial coverage. Verification now checks findings before coverage triage.
+The additive exception requires typed migration-reference provenance and
+verification preserves gate citations. Stages 13 and 14 retain their upstream
+acceptance gates.
+
+Fix `b80e543` passed pytest with `176 passed, 1 skipped in 114.59s
+(0:01:54)`. Native Windows symlink creation skipped with WinError 1314.
+Ruff reported `All checks passed!`. mypy reported
+`Success: no issues found in 35 source files`.
+
+All four ClearLedger CLI workflows passed structural preflight. Removal,
+Oracle settlement and ambiguous cleanup selected phased plans. Invoice
+metadata selected the additive plan with its unresolved diagnostics still
+gated. All four remained in manual review with post-step evidence pending.
