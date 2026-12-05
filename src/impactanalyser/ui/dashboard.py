@@ -27,6 +27,7 @@ def _comparison(service: ReportService) -> None:
         verify = st.checkbox("Structural verification", value=True)
         submitted = st.form_submit_button("Run comparison", type="primary")
     if submitted:
+        st.session_state.pop("active_report", None)
         try:
             with st.spinner("Comparing committed revisions…"):
                 detail = service.compare(
@@ -69,6 +70,7 @@ def _stored_reports(service: ReportService) -> None:
         submitted = st.form_submit_button("Load report")
     if not submitted:
         return
+    st.session_state.pop("active_report", None)
     try:
         identity = canonical_report_id(typed or listed or "")
     except ValueError:

@@ -17,7 +17,9 @@ DASHBOARD = Path(__file__).parents[1] / "src" / "impactanalyser" / "ui" / "dashb
 def test_dashboard_rejects_noncanonical_report_uuid(tmp_path, monkeypatch):
     testing = pytest.importorskip("streamlit.testing.v1")
     monkeypatch.setenv("IMPACTANALYSER_STORE_DIR", str(tmp_path))
-    ui = testing.AppTest.from_file(str(DASHBOARD), default_timeout=30).run()
+    ui = testing.AppTest.from_file(str(DASHBOARD), default_timeout=30)
+    ui.session_state["active_report"] = _detail("breaking")
+    ui.run()
     ui.radio[0].set_value("Load report").run()
     next(field for field in ui.text_input if field.label == "Or enter report ID").set_value(
         "AAAAAAAA-0000-4000-8000-000000000001"
@@ -25,6 +27,22 @@ def test_dashboard_rejects_noncanonical_report_uuid(tmp_path, monkeypatch):
     next(button for button in ui.button if button.label == "Load report").click().run()
     assert not ui.exception
     assert any("valid report ID" in error.value for error in ui.error)
+    assert not ui.metric
+
+
+def test_invalid_comparison_does_not_display_previous_report(tmp_path, monkeypatch):
+    testing = pytest.importorskip("streamlit.testing.v1")
+    monkeypatch.setenv("IMPACTANALYSER_REPOSITORY_ROOT", str(tmp_path))
+    ui = testing.AppTest.from_file(str(DASHBOARD), default_timeout=30)
+    ui.session_state["active_report"] = _detail("breaking")
+    ui.run()
+    next(field for field in ui.text_input if field.label == "Local repository path").set_value(
+        "missing"
+    )
+    next(button for button in ui.button if button.label == "Run comparison").click().run()
+    assert not ui.exception
+    assert any("missing or unavailable" in error.value for error in ui.error)
+    assert not ui.metric
 
 
 def _detail(case):
