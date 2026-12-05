@@ -3,6 +3,7 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import replace
+from functools import partial
 from hashlib import sha256
 from typing import Literal
 
@@ -20,6 +21,11 @@ from impactanalyser.core.identifiers import (
     postgres_object_id,
 )
 from impactanalyser.core.models import AdapterResult, Certainty, DependencyEdge, DependencyNode
+from impactanalyser.core.python_signature import (
+    PythonSignature,
+    signature_impact,
+    source_signatures,
+)
 from impactanalyser.core.sql_source import identifier, relation, sql_statements
 from impactanalyser.history.alterations import migration_changes
 from impactanalyser.history.models import (
@@ -187,6 +193,7 @@ def compare_sources(
         if b.evidence[0].rule_id == "python.syntax"
     }
     changes = {}
+    signature_changes: dict[str, tuple[PythonSignature, PythonSignature]] = {}
     for key, node in before.items():
         blocked = unreadable_files if _callable(node) else incomplete_files
         if renames.get(node.source_file, node.source_file) in blocked:
@@ -196,6 +203,10 @@ def compare_sources(
             if node.metadata["canonical_id"] not in present:
                 changes[key] = "removed"
         else:
+            if len(node.evidence) == len(after[key].evidence) == 1:
+                updated_signature = source_signatures(node, after[key])
+                if updated_signature:
+                    signature_changes[key] = updated_signature
             old_body = node.metadata.get("body_digest")
             new_body = after[key].metadata.get("body_digest")
             if _callable(node) and old_body and new_body and old_body != new_body:
@@ -271,6 +282,11 @@ def compare_sources(
             table_id = target_id.rsplit("/column/", 1)[0] + "/table"
             synonym_columns[table_id].append(target_id)
     witnesses = {}
+    import_paths: dict[str, dict[str, tuple[DependencyEdge, ...]]] = defaultdict(dict)
+    head_call_files: dict[str, set[str]] = defaultdict(set)
+    for (_, target_id, relationship), observations in head_edges.items():
+        if target_id in signature_changes and relationship == "calls":
+            head_call_files[target_id].update(edge.evidence[0].file for edge in observations)
     for edge in base.linked.edges:
         old_file = edge.evidence[0].file
         matches = [
@@ -290,6 +306,13 @@ def compare_sources(
             graph.add_edge(joint)
             if edge.relationship == "calls":
                 call_graph.add_edge(joint)
+            elif (
+                edge.target_id in signature_changes
+                and edge.evidence[0].rule_id == witness.evidence[0].rule_id == "python.from_import"
+                and witness.evidence[0].file not in head_call_files[edge.target_id]
+                and edge.source_id != edge.target_id
+            ):
+                import_paths[edge.target_id].setdefault(edge.source_id, (joint,))
             witnesses[joint.model_dump_json()] = edge, witness
             if any(item.rule_id == "oracle.synonym" for item in edge.evidence):
                 for column_id in synonym_columns.get(edge.target_id, []):
@@ -431,6 +454,56 @@ def compare_sources(
                     consumer_id=consumer,
                     certainty=certainty,
                     confidence=confidence,
+                    evidence=evidence,
+                )
+            )
+    def assess(
+        signatures: tuple[PythonSignature, PythonSignature], edge: DependencyEdge
+    ) -> Certainty | None:
+        return signature_impact(signatures, witnesses[edge.model_dump_json()][1])
+
+    for key, signature_pair in sorted(signature_changes.items()):
+        first_hop = partial(assess, signature_pair)
+        paths = {
+            **import_paths[key],
+            **call_graph.impact_paths(key, first_hop=first_hop),
+        }
+        for consumer, path in sorted(paths.items()):
+            assessment = first_hop(path[0])
+            if assessment is None:
+                continue
+            certainty = path_certainty(list(path))
+            if certainty == Certainty.CONFIRMED and (
+                assessment == Certainty.INFERRED or len(path) > 1
+            ):
+                certainty = Certainty.INFERRED
+            evidence = [
+                dict(revision=revision, **node.evidence[0].model_dump(exclude_none=True))
+                for revision, node in (("base", before[key]), ("head", after[key]))
+            ]
+            pairs = [witnesses[hop.model_dump_json()] for hop in path]
+            edge_ids = record_path(path, pairs, evidence)
+            if blast_radius is not None:
+                blast_radius.paths.append(
+                    BlastPath(
+                        finding_id=f"/findings/{len(findings)}",
+                        target_id=key,
+                        consumer_id=consumer,
+                        certainty=certainty,
+                        edge_ids=edge_ids,
+                    )
+                )
+            confidence = path_confidence(list(path))
+            findings.append(
+                dict(
+                    rule_id="PYTHON_SIGNATURE_BREAK",
+                    finding_kind="python_signature_break",
+                    target_id=key,
+                    consumer_id=consumer,
+                    certainty=certainty,
+                    confidence=confidence if certainty == Certainty.CONFIRMED else min(
+                        0.5, confidence
+                    ),
                     evidence=evidence,
                 )
             )

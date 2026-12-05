@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 
 from impactanalyser.core.models import Certainty
 from impactanalyser.core.observations import Observations
+from impactanalyser.core.python_signature import Binding, PythonParameter, PythonSignature
 
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _DYNAMIC = {"getattr", "setattr", "eval", "exec", "__import__"}
@@ -47,6 +48,42 @@ def _body_digest(body: list[ast.stmt]) -> str:
         if isinstance(value, ast.Constant) and isinstance(value.value, str):
             body = body[1:]
     return sha256(ast.dump(ast.Module(body=body, type_ignores=[])).encode()).hexdigest()
+
+
+def _signature(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, method: bool
+) -> PythonSignature:
+    args = function.args
+    decorators = [_dotted(item) for item in function.decorator_list]
+    binding: Binding = "function"
+    if method:
+        binding = "instance"
+        if decorators == [["classmethod"]]:
+            binding = "class"
+        elif decorators == [["staticmethod"]]:
+            binding = "static"
+    known_descriptor = binding in {"class", "static"}
+    parameters = []
+    default_start = len(args.posonlyargs) + len(args.args) - len(args.defaults)
+    for i, item in enumerate((*args.posonlyargs, *args.args)):
+        parameters.append(PythonParameter(
+            name=item.arg,
+            kind="positional-only" if i < len(args.posonlyargs) else "positional-or-keyword",
+            has_default=i >= default_start,
+        ))
+    if args.vararg:
+        parameters.append(PythonParameter(name=args.vararg.arg, kind="var-positional"))
+    parameters.extend(
+        PythonParameter(name=arg.arg, kind="keyword-only", has_default=default is not None)
+        for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True)
+    )
+    if args.kwarg:
+        parameters.append(PythonParameter(name=args.kwarg.arg, kind="var-keyword"))
+    return PythonSignature(
+        binding=binding,
+        parameters=tuple(parameters),
+        has_unknown_decorator=bool(decorators) and not known_descriptor,
+    )
 
 
 class _Calls:
@@ -134,6 +171,12 @@ class _Calls:
                 inferred = self._type(stmt.annotation, result)
             if inferred:
                 result[target.id] = _Binding(inferred, "instance", stmt.lineno)
+            else:
+                parts = _dotted(value)
+                original = result.get(parts[0]) if parts else None
+                if original and original.kind in {"direct", "import", "callable_alias"}:
+                    symbol = ".".join([original.target, *parts[1:]])
+                    result[target.id] = _Binding(symbol, "callable_alias", stmt.lineno)
         return result
 
     @staticmethod
@@ -176,11 +219,15 @@ class _Calls:
                     self.walk(node.body, child_id, child_name, local, class_owner=child_name)
                     continue
                 self.out.nodes[child_id].metadata["body_digest"] = _body_digest(node.body)
-                decorators = {_dotted(d)[0] for d in node.decorator_list if len(_dotted(d)) == 1}
+                signature = _signature(node, bool(class_owner))
+                self.out.nodes[child_id].metadata["python_signature"] = signature.model_dump(
+                    mode="json"
+                )
                 positional = [*node.args.posonlyargs, *node.args.args]
                 method_receiver = None
-                if class_owner and positional and "staticmethod" not in decorators:
-                    method_receiver = (positional[0].arg, _Binding(class_owner, "receiver"))
+                if positional and signature.binding in {"class", "instance"}:
+                    binding = "class_receiver" if signature.binding == "class" else "receiver"
+                    method_receiver = (positional[0].arg, _Binding(class_owner, binding))
                 visible = inherited if class_owner else local
                 enclosing = {
                     name: _Binding(binding.target, binding.kind)
@@ -214,21 +261,25 @@ class _Calls:
         if not bound or bound.line > node.lineno or bound.line == node.lineno:
             return
         target = ".".join([bound.target, *parts[1:]])
-        implicit = bound.kind in {"instance", "receiver"}
+        implicit = bound.kind in {"instance", "receiver", "class_receiver"}
         if implicit and len(parts) != 2:
             if len(parts) > 2:
                 self.out.unknown(node.lineno, "python.call_dynamic", "Chained receiver dispatch")
             return
+        metadata: dict[str, object] = {"call_shape": {
+            "positional_count": sum(not isinstance(arg, ast.Starred) for arg in node.args),
+            "keywords": [kw.arg for kw in node.keywords if kw.arg is not None],
+            "starred": any(isinstance(arg, ast.Starred) for arg in node.args),
+            "double_starred": any(kw.arg is None for kw in node.keywords),
+            "bound_receiver": implicit,
+        }}
+        if bound.kind == "class_receiver":
+            metadata["receiver_access"] = "class"
         self.out.reference(
             owner, target, "python_callable", node.lineno, "python.call",
-            certainty=Certainty.INFERRED if bound.kind == "instance" else Certainty.CONFIRMED,
-            metadata={"call_shape": {
-                "positional_count": sum(not isinstance(arg, ast.Starred) for arg in node.args),
-                "keywords": [kw.arg for kw in node.keywords if kw.arg is not None],
-                "starred": any(isinstance(arg, ast.Starred) for arg in node.args),
-                "double_starred": any(kw.arg is None for kw in node.keywords),
-                "bound_receiver": implicit,
-            }},
+            certainty=Certainty.INFERRED
+            if bound.kind in {"instance", "callable_alias"} else Certainty.CONFIRMED,
+            metadata=metadata,
         )
 
 

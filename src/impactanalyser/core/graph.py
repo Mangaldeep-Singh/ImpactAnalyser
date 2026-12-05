@@ -1,5 +1,6 @@
 """Dependency graph operations over consumer-to-target edges."""
 
+from collections.abc import Callable
 from heapq import heappop, heappush
 from itertools import count
 
@@ -22,12 +23,18 @@ class DependencyGraph:
             raise ValueError("Both dependency nodes must exist before adding an edge")
         self._graph.add_edge(edge.source_id, edge.target_id, **edge.model_dump())
 
-    def impact_paths(self, node_id: str) -> dict[str, tuple[DependencyEdge, ...]]:
+    def impact_paths(
+        self,
+        node_id: str,
+        *,
+        first_hop: Callable[[DependencyEdge], Certainty | None] | None = None,
+    ) -> dict[str, tuple[DependencyEdge, ...]]:
         """Return one strongest evidenced path per consumer, nearest hop first.
 
         Minimax traversal settles each node once. Queue ties favor shorter
         candidates among the paths explored, followed by deterministic edge order.
         Paths never revisit a settled node.
+        An optional first-hop assessment filters candidates and caps their initial rank.
         """
         if node_id not in self._graph:
             return {}
@@ -49,6 +56,11 @@ class DependencyGraph:
                 if edge.source_id in paths:
                     continue
                 rank = max(weakness, _STRENGTH[edge.certainty])
+                if not path and first_hop is not None:
+                    assessment = first_hop(edge)
+                    if assessment is None:
+                        continue
+                    rank = max(rank, _STRENGTH[assessment])
                 heappush(queue, (rank, length + 1, next(serial), edge.source_id, (*path, edge)))
         del paths[node_id]
         return paths
