@@ -56,6 +56,9 @@ to load an existing CLI SQLite report file. `POST /v1/compare` writes to the
 configured store. `GET /v1/reports` lists active reports, and the versioned
 report routes expose stored details, blast radius and manual gates. The
 approved `GET /reports/{report_id}` returns the original report payload.
+`POST /v1/callers`, the dashboard caller workflow, and the `callers` CLI
+share a read-only source query at one committed ref. See the
+[caller lookup controls](user-guide/dashboard-labels.md#caller-lookup).
 
 ## Adapter coverage
 
@@ -67,10 +70,29 @@ requires positive proof of appended unconstrained nullable columns across the co
 
 | Adapter | Fixture-backed extraction | Limits |
 |---|---|---|
-| Python | Scoped definitions/imports, SQLAlchemy table, column and ForeignKey declarations, literal SQL, HTTP calls and route declarations | Binding covers simple single-relation literal SELECTs. Computed arguments and more complex SQL remain unresolved. |
+| Python | Scoped definitions/imports, callable signatures and static calls, SQLAlchemy mappings and visible writes, literal SQL, HTTP calls and routes | Dynamic dispatch, unpacked call compatibility, computed SQL, and ORM lifecycle effects stay uncertain. |
 | OpenAPI | OpenAPI 3.0/3.1 operation IDs, schemas, properties and schema reference pointers | Structural checks are partial. External and non-schema references and webhooks receive coverage diagnostics. |
-| PostgreSQL | CREATE TABLE, ALTER TABLE column declarations, CREATE VIEW, SELECT, INSERT, UPDATE, DELETE, CTEs and joins | Search paths, aliases and derived-column lineage still require binding. |
-| Oracle | Qualified declarations, quoted columns, package member names, synonyms, triggers, anchored declarations and database links | Package bodies, overloads, indirect dependencies and dynamic SQL require further analysis. |
+| PostgreSQL | CREATE TABLE, ALTER TABLE column declarations, CREATE VIEW, SELECT, INSERT, UPDATE, DELETE, MERGE, CTEs and joins | Search paths and derived-column lineage can require manual resolution. |
+| Oracle | Qualified declarations, quoted columns, package members, static calls and DML, synonyms, triggers, anchored declarations and database links | Lexical PL/SQL coverage is partial. Overloads, dynamic targets and remote resolution require manual review. |
 | Migrations | Literal Alembic operations, SQL DDL changes, Liquibase YAML changes | Dynamic calls, external includes and unsupported operations or formats have explicit boundaries. |
 
 Adapter evidence includes file, line, snippet, rule ID, adapter and certainty. Database column IDs retain the established typed `/column/` segment. For example, quoted `"ExternalRefId"` on unquoted `HR.CUSTOMER` is `oracle://HR/CUSTOMER/column/ExternalRefId`.
+
+## Callable and data-write impact
+
+The isolated adapters emit call and access observations. The linker resolves
+them to consumer-to-dependency edges while preserving dialect and application
+scope. Reverse traversal starts at the dependency. A comparison requires
+surviving head evidence for callers and readers. A structural Python or Oracle
+body change triggers inferred review and ignores formatting-only edits.
+Python argument shapes can confirm an incompatible signature only when the
+static head call violates the new signature and bound against the old one.
+
+Static DML observations distinguish read and mutation targets. When a writer
+appears or changes, the comparer follows surviving reads and callers from the
+written table or column. Its findings cite the head writer separately from the
+base and head reader path. Write-to-read and body reviews are capped at
+inferred, with unknown links retaining unknown certainty. Behavior-only
+reports select manual review in the planner. Verification remains structural.
+The v1 comparison format accepts legacy records and adds typed
+[finding kinds and writer evidence](user-guide/outputs.md#finding-kinds).

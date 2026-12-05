@@ -7,10 +7,15 @@ Record user-visible changes under Unreleased. At release, move entries to a vers
 ### Added
 
 - SDLC roadmap, feasibility assessment, test strategy, development log, decision register and reusable documentation templates.
+- Static Python and Oracle caller lookup through the CLI, HTTP API, and dashboard.
+- Evidence-backed callable body and Python signature comparisons, plus potential
+  effects of changed SQL writes on surviving readers and their callers.
 
 ### Changed
 
 - Consolidated contributor instructions and clarified architecture implementation status.
+- Comparison reports carry finding kinds and optional writer evidence. Legacy
+  v1 stored reports remain readable.
 
 ### Fixed
 

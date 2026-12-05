@@ -190,3 +190,41 @@ ClearLedger inventory test. Native Windows symlink creation skipped with
 WinError 1314. Starlette reported its HTTPX TestClient deprecation warning.
 Ruff reported `All checks passed!`. mypy reported
 `Success: no issues found in 42 source files`.
+
+## 2026-12-05 — Stages 10–15 / Callable and behavioral impact
+
+`120f9b8` added source-backed Python and Oracle caller graphs, caller lookup,
+and inferred callable-body review. `28a41d0` linked changed static DML writes
+to surviving readers and their callers with separate head writer evidence.
+`f900e8b` added evidence-backed Python signature compatibility.
+`6a00fe8` integrated the finding types and caller lookup with the report
+archive, grounded synthesis, migration planning, HTTP API, Streamlit, and
+the user guide.
+
+Independent review covered `c879188..6a00fe8`. Fix `ea6fc87` corrected
+Python declaration order and receiver shadowing, Oracle private member
+visibility and view calls, SQL reader identity across formatting changes,
+inert Python SQL reader classification, lost alternate reader paths, missing
+head-only incompatible calls from surviving functions, and the archived
+behavioral certainty ceiling. Regressions cover each case.
+
+The complete suite at `ea6fc87` ran with
+`.venv/Scripts/python.exe -m pytest -v -rs` and returned
+`242 passed, 1 skipped, 1 warning in 148.26s (0:02:28)`, including the
+ClearLedger inventory. Windows symlink creation skipped with WinError 1314.
+Starlette reported its existing HTTPX TestClient deprecation warning.
+`.venv/Scripts/python.exe -m ruff check src tests` returned
+`All checks passed!`. `.venv/Scripts/mypy.exe src/impactanalyser` returned
+`Success: no issues found in 48 source files`.
+
+Read-only ClearLedger comparisons against `main` reported 23 removal
+findings (19 confirmed, 4 inferred), zero findings and one safe invoice
+metadata addition, three account-cleanup findings with zero confirmed matches
+at the ambiguous unqualified reference, and 13 inferred Oracle settlement
+findings with dynamic SQL and both DB links still gated. Main vs main had
+zero findings and zero additions. Caller lookup found four Python callers
+and five Oracle callers. ClearLedger remained clean at `8743074`.
+
+Runtime dispatch, unknown Oracle overloads and DB links, and dynamic SQL
+remain coverage boundaries. Behavioral evidence identifies potential effects
+and requires manual validation. Continue with Wave 5 quality engineering.
