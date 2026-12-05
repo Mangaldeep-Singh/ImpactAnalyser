@@ -82,7 +82,11 @@ def _select(nodes: tuple[DependencyNode, ...], symbol: str) -> DependencyNode:
 
 def lookup_callers(repo: Path, symbol: str, ref: str = "HEAD") -> CallerReport:
     """Return one strongest path from the selected callable to every static caller."""
-    reader = GitReader(repo)
+    return read_callers(GitReader(repo), symbol, ref)
+
+
+def read_callers(reader: GitReader, symbol: str, ref: str) -> CallerReport:
+    """Query a repository already validated by the service or CLI."""
     sha = reader.resolve(ref)
     linked = read_snapshot(reader, sha).linked
     target = _select(linked.nodes, symbol)

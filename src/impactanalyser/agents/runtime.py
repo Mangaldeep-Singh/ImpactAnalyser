@@ -172,6 +172,10 @@ def _claims(request: Request, response: Response) -> tuple[Claim, ...]:
             raise ValueError("Invalid grounding or certainty")
         if fact.finding_id.startswith("/diagnostics/"):
             statement = f"{fact.rule_id} requires review."
+        elif fact.rule_id == "DML_WRITE_TO_READ":
+            statement = f"A write to {fact.target_id} may affect {fact.consumer_id}."
+        elif fact.rule_id == "CALLABLE_BODY_CHANGED":
+            statement = f"Review {fact.consumer_id} after the body change to {fact.target_id}."
         elif request.role == Role.SCHEMA:
             statement = f"{fact.target_id} is the change target under {fact.rule_id}."
         elif request.role == Role.APPLICATION:

@@ -45,6 +45,7 @@ New-Item -ItemType Directory -Force (Split-Path $index) | Out-Null
 | `& $ia scan $repo --format json` | Inventories the current checkout. Default format is `text`. Repeat `--exclude NAME` for literal names or paths. Use `--max-bytes N` to bound each file read. |
 | `& $ia scan-python (Join-Path $repo 'apps/merchant-api/src/merchant_api/db/queries.py')` | Prints one file's Python definitions as JSON. Use `--root PATH` to set the path and module context explicitly. |
 | `& $ia oracle-coverage` | Prints the Oracle adapter's conservative coverage declaration and limitations. |
+| `& $ia callers fetch_merchant_exposure --repo $repo --ref main --format json` | Lists direct call sites and transitive static callers. Accepts a Python name, qualified Oracle name, or exact ID. Defaults to `HEAD` and text. |
 | `& $ia history compare feature/remove-legacy-risk-code --repo $repo --base main --format json --index $index` | Compares the unique merge base with the target tip. The target is positional. Base defaults to `main`. Include `--index` to save the report in SQLite. |
 | `& $ia history commit HEAD --repo $repo --parents first --format json` | Lists parent-relative file changes. `--parents all` inspects every parent. Use `--blame PATH` for line attribution within that commit. |
 | `& $ia history query --repo $repo --ref main --path 'apps/merchant-api/src/merchant_api/db/queries.py' --format json` | Lists reachable file changes and change frequency. `--path` matches a repository-relative path. `--since` is inclusive and `--until` exclusive. `--index` is optional. |
@@ -82,6 +83,7 @@ response contracts. All routes below are relative to
 |---|---|
 | `GET /v1/health` | Health status, app version, API version, and comparison schema version. |
 | `POST /v1/compare` | Creates and stores a comparison. Returns HTTP 201 with the versioned detail envelope. |
+| `POST /v1/callers` | Accepts `repo_path`, `symbol`, and optional `ref` (default `HEAD`). Returns direct call sites and transitive caller paths with source evidence. |
 | `GET /v1/reports?limit=50` | Lists active report summaries. The limit accepts 1 through 100. |
 | `GET /reports/{report_id}` | Returns the original stored comparison JSON. Use this route for the same payload emitted by the history CLI. |
 | `GET /v1/reports/{report_id}` | Returns the comparison, grouped gates, and optional synthesis, plan, and verification. |

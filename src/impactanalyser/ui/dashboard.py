@@ -3,6 +3,7 @@
 import streamlit as st
 
 from impactanalyser.api.service import (
+    CallersRequest,
     CompareRequest,
     GateDetail,
     InvalidComparison,
@@ -11,9 +12,69 @@ from impactanalyser.api.service import (
     StoreUnavailable,
     canonical_report_id,
 )
-from impactanalyser.core.models import Certainty
+from impactanalyser.core.models import Certainty, DependencyEdge
+from impactanalyser.history.callers import CallerReport
 from impactanalyser.history.models import SourceFindingEvidence
 from impactanalyser.ui.view_model import blast_chart, filter_impacts, impacts, summary
+
+_FINDING_LABELS = {
+    "schema_change": "Schema or contract change",
+    "call_graph": "Callable dependency",
+    "behavioral_body_change": "Callable body review",
+    "behavioral_write_to_read": "Data write to reader",
+    "python_signature_break": "Python signature compatibility",
+}
+
+
+def _call_site(hop: DependencyEdge) -> None:
+    st.text(f"{hop.target_id} ← {hop.source_id} · {hop.certainty.value}")
+    for evidence in hop.evidence:
+        st.text(f"Source · {evidence.file}:{evidence.line} · {evidence.rule_id}")
+        if evidence.snippet:
+            st.code(evidence.snippet, language=None)
+
+
+def _caller_lookup(service: ReportService) -> None:
+    with st.sidebar.form("caller_lookup"):
+        repo = st.text_input("Local repository path", value=".", max_chars=4096)
+        ref = st.text_input("Branch or ref", value="HEAD", max_chars=512)
+        symbol = st.text_input("Callable name or canonical ID", max_chars=512)
+        submitted = st.form_submit_button("Look up callers", type="primary")
+    if submitted:
+        st.session_state.pop("caller_report", None)
+        try:
+            with st.spinner("Reading static calls from the committed revision…"):
+                request = CallersRequest(repo_path=repo, ref=ref, symbol=symbol)
+                st.session_state["caller_report"] = service.callers(request)
+        except ValueError as exc:
+            message = str(exc) if isinstance(exc, InvalidComparison) else "Enter a callable name."
+            st.error(message)
+    report = st.session_state.get("caller_report")
+    if not isinstance(report, CallerReport):
+        st.info("Choose a committed ref and enter a Python or Oracle callable.")
+        return
+    st.subheader("Static callers")
+    st.text(report.target_canonical_id)
+    st.caption(f"Commit {report.commit_sha} · {len(report.callers)} callers")
+    if not report.direct_calls:
+        st.info("No direct call sites were resolved in the available source.")
+    else:
+        with st.expander(f"Direct call sites · {len(report.direct_calls)}"):
+            for hop in report.direct_calls:
+                _call_site(hop)
+    if report.callers:
+        labels = {
+            caller.caller_id: (
+                f"{caller.caller_id} · {caller.certainty.value} · {len(caller.hops)} hops"
+            )
+            for caller in report.callers
+        }
+        selected = st.selectbox("Inspect a caller path", labels, format_func=labels.__getitem__)
+        for caller in report.callers:
+            if caller.caller_id == selected:
+                for hop in caller.hops:
+                    _call_site(hop)
+                break
 
 
 def _comparison(service: ReportService) -> None:
@@ -105,6 +166,8 @@ def _summary(detail: ReportDetail) -> None:
     for row in (values[:3], values[3:]):
         for column, (label, value) in zip(st.columns(3), row, strict=True):
             column.metric(label, value)
+    if counts.behavioral:
+        st.caption(f"{counts.behavioral} findings are behavioral reviews.")
 
 
 def _evidence(item: SourceFindingEvidence) -> None:
@@ -137,15 +200,20 @@ def _blast_radius(detail: ReportDetail) -> None:
         st.info("This report has no stored graph paths.")
 
     st.subheader("Impacted existing code")
-    left, middle, right = st.columns(3)
+    left, middle, right, last = st.columns(4)
     certainty = left.selectbox("Certainty", ["All", *(item.value for item in Certainty)])
     path = middle.text_input("Application or file path")
     inspector_target = right.selectbox("Target symbol", ["All", *targets])
+    kinds = sorted({row.finding.finding_kind for row in rows})
+    kind = last.selectbox(
+        "Finding kind", ["All", *kinds], format_func=lambda value: _FINDING_LABELS.get(value, value)
+    )
     filtered = filter_impacts(
         rows,
         certainty=certainty if certainty and certainty != "All" else "",
         path=path,
         target=inspector_target if inspector_target and inspector_target != "All" else "",
+        kind=kind if kind and kind != "All" else "",
     )
     if not filtered:
         st.info("No findings match these filters.")
@@ -155,6 +223,7 @@ def _blast_radius(detail: ReportDetail) -> None:
             {
                 "Finding": row.finding_id,
                 "Certainty": row.finding.certainty.value,
+                "Kind": _FINDING_LABELS[row.finding.finding_kind],
                 "Consumer": row.finding.consumer_id,
                 "File": row.file,
                 "Target": row.finding.target_id,
@@ -169,6 +238,11 @@ def _blast_radius(detail: ReportDetail) -> None:
         return
     row = next(item for item in filtered if item.finding_id == selection)
     st.text(f"{row.finding.rule_id} · confidence {row.finding.confidence:.2f}")
+    writer = row.finding.writer
+    if writer:
+        with st.expander(f"Writer evidence · {writer.operation}", expanded=True):
+            st.text(writer.writer_id)
+            _evidence(writer.evidence)
     for item in row.finding.evidence:
         _evidence(item)
     st.subheader("Dependency hops")
@@ -287,11 +361,14 @@ def main() -> None:
     st.caption("Read-only revision comparison")
     service = ReportService.from_environment()
     with st.sidebar:
-        workflow = st.radio("Workflow", ["New comparison", "Load report"])
+        workflow = st.radio("Workflow", ["New comparison", "Load report", "Look up callers"])
         if workflow == "Load report":
             _stored_reports(service)
-        else:
+        elif workflow == "New comparison":
             _comparison(service)
+    if workflow == "Look up callers":
+        _caller_lookup(service)
+        return
     detail = st.session_state.get("active_report")
     if not isinstance(detail, ReportDetail):
         st.info("Run a comparison or load a stored report to inspect its impact.")

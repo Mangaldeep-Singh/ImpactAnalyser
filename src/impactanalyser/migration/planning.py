@@ -154,17 +154,30 @@ def _plan(report: CompareReport, advisory: tuple[str, ...]) -> MigrationPlan:
         )
         for i, diagnostic in enumerate(report.diagnostics)
     ]
-    gates.extend(
-        Gate(reason="Review the uncertainty in this dependency.", evidence_id=f"/findings/{i}")
-        for i, finding in enumerate(report.findings)
-        if finding.certainty != Certainty.CONFIRMED
-    )
+    for i, finding in enumerate(report.findings):
+        evidence_id = f"/findings/{i}"
+        if finding.finding_kind.startswith("behavioral_"):
+            gates.append(
+                Gate(
+                    reason="Review changed behavior with the affected consumer owner.",
+                    evidence_id=evidence_id,
+                )
+            )
+        elif finding.certainty != Certainty.CONFIRMED:
+            gates.append(
+                Gate(
+                    reason="Review the uncertainty in this dependency.",
+                    evidence_id=evidence_id,
+                )
+            )
     if report.coverage == "partial":
         gates.append(Gate(reason="Complete the missing analysis or obtain manual risk acceptance."))
     strategy: Literal["additive", "phased", "review"]
     steps: tuple[Step, ...]
-    if report.findings:
+    if any(not finding.finding_kind.startswith("behavioral_") for finding in report.findings):
         strategy, steps = "phased", _PHASES
+    elif report.findings:
+        strategy, steps = "review", ()
     elif _additive_proof(report):
         strategy, steps = "additive", (_PHASES[0], _PHASES[2])
     else:
@@ -177,7 +190,7 @@ def _plan(report: CompareReport, advisory: tuple[str, ...]) -> MigrationPlan:
     )
     return MigrationPlan(
         report_id=report.report_id,
-        report_digest=sha256(report.model_dump_json().encode()).hexdigest(),
+        report_digest=_report_digest(report),
         strategy=strategy,
         targets=tuple(sorted({finding.target_id for finding in report.findings})),
         consumers=tuple(sorted({finding.consumer_id for finding in report.findings})),
@@ -186,6 +199,16 @@ def _plan(report: CompareReport, advisory: tuple[str, ...]) -> MigrationPlan:
         manual_gates=tuple(gates),
         steps=steps,
     )
+
+
+def _report_digest(report: CompareReport) -> str:
+    if all(f.finding_kind == "schema_change" and f.writer is None for f in report.findings):
+        payload = report.model_dump_json(
+            exclude={"findings": {"__all__": {"finding_kind", "writer"}}}
+        )
+    else:
+        payload = report.model_dump_json()
+    return sha256(payload.encode()).hexdigest()
 
 
 def verify_migration(
@@ -245,10 +268,12 @@ def _observe(report: CompareReport, plan: MigrationPlan, observed: CompareReport
         or observed.merge_base_sha != report.merge_base_sha
     ):
         return Check(name=name, status="failed", detail="Observed report has unrelated provenance.")
-    if observed.findings:
+    if any(not finding.finding_kind.startswith("behavioral_") for finding in observed.findings):
         return Check(
             name=name, status="failed", detail="Observed source still has impact findings."
         )
+    if observed.findings:
+        return Check(name=name, status="manual", detail="Review observed behavioral findings.")
     if observed.coverage != "complete" or observed.diagnostics:
         return Check(
             name=name, status="manual", detail="Observed coverage leaves unresolved evidence."

@@ -7,7 +7,7 @@ Use this page beside the [visual walkthrough](walkthrough.md). The
 
 | Label | What it tells you or controls | What to do |
 |---|---|---|
-| **Workflow** | **New comparison** analyses committed revisions. **Load report** reads a saved SQLite report. | Run again when either ref has moved. Reload by ID to revisit a specific comparison. |
+| **Workflow** | **New comparison** analyses committed revisions. **Load report** reads a saved SQLite report. **Look up callers** shows static call sites at a single committed ref. | Run again when a ref moves. Reload by ID to revisit a specific comparison. For a callable before or after a change, select that revision in caller lookup. |
 | **Local repository path** | Git checkout to analyse, under the configured allowed root. | Enter `D:\Build_with_codex\ClearLedger` to reproduce the examples. |
 | **Base branch or ref** | Baseline selector. The comparison uses its common merge base with the target. | Enter `main`. Confirm the resolved base shown beneath the result heading. |
 | **Target branch or ref** | Head selector inside that repository. | Enter `feature/remove-legacy-risk-code`, `HEAD`, or a commit SHA. A Windows path belongs in **Local repository path**. |
@@ -35,12 +35,15 @@ tables to see where and why.
 | **Baseline diagnostics** | Out-of-scope diagnostic rows. Base and head may each contribute a row for the same underlying issue. | Filter by rule or path to recover relevant context. Keep unrelated gaps separate from the change decision. |
 | **Verification** | Overall structural verification status, or **Not requested**. | For **manual review**, gather human evidence. For **pending**, supply the outstanding observation. For **failed**, fix the failing check. **Passed** applies to the checks actually evaluated. |
 
-An older screen with **Unknown blind spots** shows a combined count. In the
-breaking ClearLedger example, the updated banner separates the 395
+The guide screenshots capture an earlier build. **Unknown blind spots** was
+a combined count. In the captured ClearLedger example, the banner separates the 395
 diagnostic rows into 195 changed-scope unknowns and 200 baseline diagnostics.
 The gate totals are 197 and 201 because they can also include finding-linked
 and general review gates. An unchanged revision still has 390 baseline
-diagnostic rows and zero changed-scope unknowns.
+diagnostic rows and zero changed-scope unknowns in that capture. Current
+totals depend on the selected revisions and available adapter rules.
+**Findings are behavioral reviews** counts callable-body and write-to-read
+findings within the reported totals. Inspect these for possible side effects.
 
 ## Blast radius and code
 
@@ -49,12 +52,16 @@ diagnostic rows and zero changed-scope unknowns.
   Hover for symbol, file and certainty or for the edge relationship.
   Pan and zoom for crowded labels. Change Graph target to switch between
   the PostgreSQL risk-tier and Oracle settlement-status dependencies.
-- **Certainty**, **Application or file path**, and **Target symbol** filter
+- **Certainty**, **Application or file path**, **Target symbol**, and **Finding kind** filter
   the table independently of the graph. Start with **confirmed** and a path
   substring such as `partner-gateway`, then inspect inferred rows.
 - **Finding** is a report-local pointer to the finding. **Consumer** is the
   affected symbol, **File** is its source path, and **Target** is the changed
   symbol. **Inspect a finding** opens the selected row's evidence.
+- **Kind** distinguishes structural changes, removed callable dependencies,
+  callable body reviews, writes that can affect readers, and Python signature
+  compatibility. See the [finding kinds](outputs.md#finding-kinds) for how to
+  act on each one.
 - Evidence shows `base` or `head`, file, line or line range, rule, adapter,
   certainty, and a snippet when available. Read both sides to distinguish
   the original declaration from the surviving consumer or changed
@@ -66,6 +73,25 @@ diagnostic rows and zero changed-scope unknowns.
 - **Safe addition evidence**, shown when there are additions and no impacted
   consumers, expands to the source rule and head span supporting each
   addition. Use it to confirm what was added and where.
+- **Writer evidence · UPDATE** (or another DML verb) expands the writer's ID,
+  head file and line, and exact source snippet. Follow **Dependency hops**
+  to see the surviving reader and callers. Check the write's predicates and
+  reader's filters before concluding what data a user will see.
+
+## Caller lookup
+
+Choose **Look up callers** and provide the same local repository path as for
+a comparison. **Branch or ref** selects one committed revision. Enter a
+simple name such as `fetch_merchant_exposure`, a qualified Oracle name such
+as `CORE_LEDGER.PKG_AUDIT_LOGGER.LOG_EVENT`, or a canonical or occurrence ID.
+Click **Look up callers**. Resolve an ambiguity with an exact ID.
+
+**Static callers** shows the selected symbol and commit. **Direct call
+sites** expands each immediate caller with the original file, line, rule and
+snippet. **Inspect a caller path** selects one direct or transitive caller
+and shows its strongest witnessed chain, starting at the target. An inferred
+hop can reflect a typed or locally instantiated Python receiver. Empty
+results indicate that this analysis resolved no static callers at that ref.
 
 ## Manual-review gates
 

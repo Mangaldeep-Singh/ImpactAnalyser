@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from hashlib import sha256
 from uuid import UUID
 
 from typer.testing import CliRunner
@@ -85,6 +86,27 @@ def test_breaking_plan_phases_and_advisory_synthesis():
     assert plan.advisory_finding_ids == ("/findings/0",)
     assert verify_migration(report, plan).status == "pending"
     assert verify_migration(report, plan, report).status == "failed"
+
+
+def test_legacy_plan_digest_and_behavioral_only_review():
+    report = make_report(breaking=True)
+    v1 = report.model_dump_json(exclude={"findings": {"__all__": {"finding_kind", "writer"}}})
+    legacy_plan = plan_migration(CompareReport.model_validate_json(v1))
+    assert legacy_plan.report_digest == sha256(v1.encode()).hexdigest()
+    assert verify_migration(report, legacy_plan).status == "pending"
+
+    finding = report.findings[0].model_copy(
+        update={
+            "finding_kind": "behavioral_body_change",
+            "certainty": Certainty.INFERRED,
+        }
+    )
+    behavioral = report.model_copy(update={"findings": [finding]})
+    plan = plan_migration(behavioral)
+    assert plan.strategy == "review"
+    assert not plan.steps
+    assert plan.manual_gates[0].evidence_id == "/findings/0"
+    assert verify_migration(behavioral, plan).status == "manual_review"
 
 
 def test_additive_fast_path_needs_positive_complete_proof():

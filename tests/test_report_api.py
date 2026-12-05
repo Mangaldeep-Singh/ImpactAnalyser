@@ -156,7 +156,25 @@ def test_legacy_one_table_store_returns_original_payload(tmp_path):
             "comparison_policy": "unique_merge_base",
             "created_at": now.isoformat(),
             "coverage": "complete",
-            "findings": [],
+            "findings": [
+                {
+                    "rule_id": "PG_REMOVED_COLUMN_READ",
+                    "target_id": "pg://public/t/column/email",
+                    "consumer_id": "py://app:read",
+                    "certainty": "confirmed",
+                    "confidence": 1,
+                    "evidence": [
+                        {
+                            "revision": side,
+                            "file": "app.py",
+                            "line": 1,
+                            "snippet": "SELECT email FROM public.t",
+                            "rule_id": "fixture",
+                        }
+                        for side in ("base", "head")
+                    ],
+                }
+            ],
             "diagnostics": [],
         },
         indent=2,

@@ -71,11 +71,28 @@ to act.
 | Graph path | `finding_id` points to the comparison finding. `target_id`, `consumer_id` and `certainty` state its endpoints and strength. Read `edge_ids` in order from the changed target outward. |
 | Git file delta | `evidence_kind=history`, `parent` and `child` identify the Git comparison. `kind` holds the Git change code, such as `A`, `M`, `D` or `R`. `old_path`, `new_path`, `old_blob`, `new_blob` can be null on an absent side. `similarity` describes rename similarity when available. |
 
+### Finding kinds
+
+| `finding_kind` | What the evidence supports | What to check |
+|---|---|---|
+| `schema_change` | A schema or other structural contract change and its consumers. Older v1 reports default to this kind. | Inspect the surviving head reference and preserve compatibility or update the consumer. |
+| `call_graph` | A callable dependency such as a surviving call to a removed definition. | Follow the chain to entry points and update or reroute callers. |
+| `behavioral_body_change` | A static callable body changed and surviving callers may observe different behavior. At most inferred. | Compare both bodies and run focused behavioral tests on callers. |
+| `behavioral_write_to_read` | A new or modified static data write may affect surviving readers and their callers. At most inferred. | Inspect `writer.writer_id`, `writer.operation` and `writer.evidence` for the originating head write. Then inspect the reader evidence and graph hops to understand which predicates or results may change. |
+| `python_signature_break` | A callable's parameter contract changed. A confirmed direct call binds to the old signature and fails against the new one. | Inspect the head call arguments. For unpacking or indirect calls, confirm the actual argument shape before rollout. |
+
+Caller lookup reports `commit_sha`, the target occurrence and canonical IDs,
+all `direct_calls`, and one strongest chain in `callers` per reachable
+static caller. The `hops` are ordered outward from the target and carry
+source evidence. The report describes one committed ref and has no history-
+derived dependency edges or working-tree evaluation.
+
 ## Dashboard labels and numbers
 
 | Display | Meaning |
 |---|---|
 | Confirmed and inferred impacts | Counts of findings at those certainty levels. A changed symbol may have multiple consumers. |
+| Behavioral reviews | A subset of findings that call for reviewing changed behavior, including callable-body and write-to-read findings. |
 | Safe additions | Number of positive safe-addition evidence entries. |
 | Changed-scope unknowns | In-scope diagnostic rows plus findings whose certainty is unknown. Scoped paths are derived from changed files, finding evidence, graph nodes, and safe-addition evidence. |
 | Baseline diagnostics | Out-of-scope diagnostic rows. The base and head can each report the same limitation. |

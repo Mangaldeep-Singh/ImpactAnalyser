@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from impactanalyser.agents import Synthesis, synthesize
+from impactanalyser.history.callers import CallerReport, read_callers
 from impactanalyser.history.comparison import compare_repository, persist_comparison
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.index import ReportArchive, StoredComparison, repository_id
@@ -47,6 +48,14 @@ class CompareRequest(BaseModel):
     include_synthesis: bool = False
     include_plan: bool = False
     include_verification: bool = False
+
+
+class CallersRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    repo_path: str = Field(min_length=1, max_length=4096)
+    symbol: str = Field(min_length=1, max_length=512)
+    ref: str = Field(default="HEAD", min_length=1, max_length=512)
 
 
 class GateDetail(HistoryRecord):
@@ -158,6 +167,18 @@ class ReportService:
             return reader
         except (HistoryError, OSError, RuntimeError) as exc:
             raise InvalidComparison("Repository directory is missing or unavailable") from exc
+
+    def callers(self, request: CallersRequest) -> CallerReport:
+        reader = self._reader(request.repo_path)
+        try:
+            return read_callers(reader, request.symbol.strip(), request.ref)
+        except HistoryError as exc:
+            message = str(exc)
+            if message.startswith(("Callable not found:", "Ambiguous ")):
+                raise InvalidComparison(message) from exc
+            raise InvalidComparison("Revision or caller lookup is unavailable") from exc
+        except (OSError, ValueError, RecursionError) as exc:
+            raise InvalidComparison("Revision or caller lookup is unavailable") from exc
 
     def compare(self, request: CompareRequest) -> ReportDetail:
         reader = self._reader(request.repo_path)

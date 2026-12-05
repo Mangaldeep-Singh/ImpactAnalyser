@@ -9,6 +9,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from impactanalyser import __version__
 from impactanalyser.api.service import (
+    CallersRequest,
     CompareRequest,
     GroupedGates,
     InvalidComparison,
@@ -18,6 +19,7 @@ from impactanalyser.api.service import (
     StoreUnavailable,
     canonical_report_id,
 )
+from impactanalyser.history.callers import CallerReport
 from impactanalyser.history.models import BlastRadius, HistoryRecord
 
 
@@ -61,6 +63,10 @@ def create_app(service: ReportService | None = None) -> FastAPI:
     @app.post("/v1/compare", response_model=ReportDetail, status_code=201)
     def compare(request: CompareRequest) -> ReportDetail:
         return reports.compare(request)
+
+    @app.post("/v1/callers", response_model=CallerReport)
+    def callers(request: CallersRequest) -> CallerReport:
+        return reports.callers(request)
 
     @app.get("/v1/reports", response_model=list[ReportSummary])
     def list_reports(limit: int = Query(default=50, ge=1, le=100)) -> list[ReportSummary]:

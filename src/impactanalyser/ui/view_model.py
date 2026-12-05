@@ -17,6 +17,7 @@ _CERTAINTY = [item.value for item in Certainty]
 class Summary:
     confirmed: int
     inferred: int
+    behavioral: int
     changed_scope_unknowns: int
     baseline_diagnostics: int
     additions: int
@@ -28,6 +29,7 @@ def summary(detail: ReportDetail) -> Summary:
     return Summary(
         confirmed=sum(f.certainty == Certainty.CONFIRMED for f in report.findings),
         inferred=sum(f.certainty == Certainty.INFERRED for f in report.findings),
+        behavioral=sum(f.finding_kind.startswith("behavioral_") for f in report.findings),
         changed_scope_unknowns=sum(item.diagnostic is not None for item in detail.gates.in_scope)
         + sum(f.certainty == Certainty.UNKNOWN for f in report.findings),
         baseline_diagnostics=sum(item.diagnostic is not None for item in detail.gates.baseline),
@@ -69,7 +71,7 @@ def impacts(report: CompareReport) -> list[ImpactRow]:
 
 
 def filter_impacts(
-    rows: list[ImpactRow], *, certainty: str = "", path: str = "", target: str = ""
+    rows: list[ImpactRow], *, certainty: str = "", path: str = "", target: str = "", kind: str = ""
 ) -> list[ImpactRow]:
     return [
         row
@@ -77,6 +79,7 @@ def filter_impacts(
         if (not certainty or row.finding.certainty == certainty)
         and path.casefold() in row.file.casefold()
         and (not target or row.finding.target_id == target)
+        and (not kind or row.finding.finding_kind == kind)
     ]
 
 
