@@ -12,6 +12,7 @@ from sqlglot import exp
 from impactanalyser.core.identifiers import (
     oracle_identifier,
     oracle_object_id,
+    oracle_qualified_name,
     postgres_identifier,
     postgres_object_id,
 )
@@ -71,6 +72,7 @@ class _Index:
         self.names: dict[str, list[DependencyNode]] = defaultdict(list)
         self.ids: dict[str, list[DependencyNode]] = defaultdict(list)
         self.python: dict[str, list[DependencyNode]] = defaultdict(list)
+        self.oracle_callables: dict[tuple[str, ...], list[DependencyNode]] = defaultdict(list)
         self.python_roots: set[str] = set()
         for n in nodes:
             canonical = _canonical(n)
@@ -80,6 +82,8 @@ class _Index:
                 module, _, name = unquote(canonical[5:]).partition(":")
                 self.python_roots.add(module.split(".")[0])
                 self.python[module if name == "<module>" else f"{module}.{name}"].append(n)
+            if n.metadata.get("oracle_callable") and n.node_type != "trigger":
+                self.oracle_callables[tuple(n.metadata["oracle_callable"])].append(n)
 
     def relations(self, symbol: str, dialect: str, namespace: str | None) -> list[DependencyNode]:
         return [
@@ -267,6 +271,30 @@ def _candidates(
 ) -> list[DependencyNode]:
     evidence = ref.evidence[0]
     rule = evidence.rule_id
+    kind = ref.expected_types[0] if ref.expected_types else ""
+    if kind == "python_callable":
+        return _project(
+            [n for n in index.python.get(ref.symbol, []) if n.node_type in {"function", "class"}],
+            evidence.file,
+        )
+    if kind == "oracle_callable":
+        call_parts = oracle_qualified_name(ref.symbol)
+        if not call_parts:
+            return []
+        scope = ref.metadata.get("oracle_scope")
+        keys = [call_parts]
+        if scope and len(call_parts) == 1:
+            schema, package = scope
+            if package:
+                local = index.oracle_callables.get((schema, package, call_parts[0]), [])
+                if local:
+                    return _oracle_implementations(local)
+            keys = [(schema, call_parts[0])]
+        elif scope and len(call_parts) == 2:
+            keys.append((scope[0], *call_parts))
+        return [
+            n for key in keys for n in _oracle_implementations(index.oracle_callables.get(key, []))
+        ]
     kind = next(iter(ref.expected_types), "")
     embedded = rule in {"link.literal_select", "link.oracle_select"}
     if embedded or evidence.adapter == "postgres":
@@ -330,6 +358,11 @@ def _candidates(
     return []
 
 
+def _oracle_implementations(nodes: list[DependencyNode]) -> list[DependencyNode]:
+    # A package spec and its body describe the same public callable.
+    return [n for n in nodes if "/package_body/" in _canonical(n)] or nodes
+
+
 def _resolve(
     index: _Index,
     ref: SymbolReference,
@@ -339,17 +372,25 @@ def _resolve(
     diagnostics: list[LinkDiagnostic],
 ) -> None:
     candidates = _candidates(index, ref, peers, remote)
-    if len(candidates) != 1 or candidates[0].id == ref.source_id:
+    kind = ref.expected_types[0] if ref.expected_types else ""
+    is_call = kind in {"python_callable", "oracle_callable"}
+    duplicate = is_call and len(candidates) == 1 and len(candidates[0].evidence) > 1
+    if len(candidates) != 1 or duplicate or (not is_call and candidates[0].id == ref.source_id):
         if (
             not candidates
-            and ref.evidence[0].rule_id in {"python.import", "python.from_import"}
+            and ref.evidence[0].rule_id in {"python.import", "python.from_import", "python.call"}
             and not ref.symbol.startswith(".")
             and ref.symbol.split(".")[0] not in index.python_roots
         ):
             return
+        if (
+            not candidates and ref.evidence[0].rule_id == "oracle.call"
+            and len(oracle_qualified_name(ref.symbol)) == 1
+        ):
+            return  # Built-ins and local expressions are outside that callable inventory.
         diagnostics.append(
             LinkDiagnostic(
-                "ambiguous" if len(candidates) > 1 else "unresolved",
+                "ambiguous" if len(candidates) > 1 or duplicate else "unresolved",
                 ref,
                 tuple(sorted(n.id for n in candidates)),
             )
@@ -359,10 +400,11 @@ def _resolve(
         DependencyEdge(
             source_id=ref.source_id,
             target_id=candidates[0].id,
-            relationship="references",
+            relationship="calls" if is_call else "references",
             certainty=ref.certainty,
             confidence=ref.confidence,
             evidence=ref.evidence,
+            metadata=ref.metadata,
         )
     )
 

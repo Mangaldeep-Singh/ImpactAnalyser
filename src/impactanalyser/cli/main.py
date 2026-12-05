@@ -11,7 +11,9 @@ from typing import Annotated
 import typer
 
 from impactanalyser import __version__
+from impactanalyser.history.callers import lookup_callers
 from impactanalyser.history.cli import app as history_app
+from impactanalyser.history.git_reader import HistoryError
 from impactanalyser.inventory import scan_repository
 from impactanalyser.migration.cli import agents_app, migration_app
 from impactanalyser.scanners.oracle.adapter import coverage_report
@@ -26,6 +28,30 @@ app.add_typer(migration_app, name="migration")
 class OutputFormat(StrEnum):
     json = "json"
     text = "text"
+
+
+@app.command()
+def callers(
+    symbol: str,
+    repo: Annotated[Path, typer.Option("--repo")],
+    ref: Annotated[str, typer.Option("--ref")] = "HEAD",
+    output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.text,
+) -> None:
+    """Inspect direct and transitive static callers at a Git revision."""
+    try:
+        report = lookup_callers(repo, symbol, ref)
+    except (HistoryError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    if output_format == OutputFormat.json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        typer.echo(f"Callers of {report.target_id} at {report.commit_sha}")
+        for caller in report.callers:
+            locations = " <- ".join(
+                f"{hop.evidence[0].file}:{hop.evidence[0].line}" for hop in caller.hops
+            )
+            typer.echo(f"{caller.certainty}: {caller.caller_id} via {locations}")
 
 
 @app.command()

@@ -52,6 +52,7 @@ class SymbolReference(BaseModel):
     evidence: list[EvidenceRecord] = Field(default_factory=list)
     certainty: Certainty = Certainty.INFERRED
     confidence: float = Field(ge=0.0, le=1.0)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class DependencyEdge(BaseModel):
@@ -63,6 +64,7 @@ class DependencyEdge(BaseModel):
     certainty: Certainty
     confidence: float = Field(ge=0.0, le=1.0)
     evidence: list[EvidenceRecord] = Field(min_length=1)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class UnknownBoundary(BaseModel):

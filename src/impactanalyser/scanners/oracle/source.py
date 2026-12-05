@@ -1,6 +1,7 @@
 """Conservative lexical Oracle declarations and PL/SQL coverage boundaries."""
 
 import re
+from hashlib import sha256
 from pathlib import PurePosixPath
 from urllib.parse import quote
 
@@ -26,6 +27,20 @@ _DYNAMIC = re.compile(
     re.I,
 )
 _SUBPROGRAM = re.compile(rf"\b(PROCEDURE|FUNCTION)\s+({_ID})", re.I)
+_CALL = re.compile(
+    rf"(?<![\w$.#])((?:{_ID})(?:\s*\.\s*(?:{_ID})){{0,2}})"
+    rf"\s*(?:@\s*{_NAME}\s*)?(?=\()",
+    re.I,
+)
+_BARE_CALL = re.compile(
+    rf"(?:\bBEGIN\b|\bTHEN\b|\bELSE\b|;)\s*(({_ID})(?:\s*\.\s*(?:{_ID})){{0,2}})\s*(?=;)",
+    re.I,
+)
+_NON_CALL = {
+    "AS", "BEGIN", "CASE", "DISTINCT", "ELSE", "EXISTS", "FOR", "FROM", "IF", "IN", "INTO",
+    "IS", "LOOP", "NOT", "ON", "OVER", "PARTITION", "RETURN", "SELECT", "THEN", "VALUES",
+    "WHEN", "WHERE", "WHILE", "WITH",
+}
 _LEX = re.compile(
     r"""\b(?:n?q)'(?:\[[\s\S]*?\]|\{[\s\S]*?\}|\([\s\S]*?\)|<[\s\S]*?>|"""
     r"""(?P<delimiter>[^\s\[\{(<])[\s\S]*?(?P=delimiter))'|"""
@@ -48,6 +63,83 @@ def _parts(value: str) -> list[tuple[str, bool]]:
         (p[1:-1].replace('""', '"'), True) if p.startswith('"') else (p, False)
         for p in re.findall(_ID, value)
     ]
+
+
+def _token_digest(source: str) -> str:
+    # Keep literals (including internal whitespace) and quoted names exact.
+    tokens: list[str] = []
+    offset = 0
+    for match in _LEX.finditer(source):
+        tokens.extend(re.findall(r"[\w$#]+|[^\s\w]", source[offset : match.start()].upper()))
+        if not match[0].startswith(("--", "/*")):
+            tokens.append(match[0])
+        offset = match.end()
+    tokens.extend(re.findall(r"[\w$#]+|[^\s\w]", source[offset:].upper()))
+    return sha256(repr(tokens).encode()).hexdigest()
+
+
+def _callable_region(
+    out: Observations, masked: str, owner: str, start: int, end: int, *,
+    schema: str, package: str = "",
+) -> None:
+    # Remove the declaration header before searching for executable calls.
+    block = masked[start:end]
+    depth = 0
+    executable = False
+    for part in re.finditer(r'"(?:[^"]|"")*"|\(|\)|;|\b(?:AS|IS|BEGIN|DECLARE)\b', block, re.I):
+        token = part[0].upper()
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        elif depth == 0:
+            if token == ";":
+                return
+            if token in {"AS", "IS", "BEGIN", "DECLARE"}:
+                start += part.start()
+                executable = True
+                break
+    if not executable:
+        return
+    block = masked[start:end]
+    if package:
+        terminal = list(re.finditer(rf"\bEND\s+({_ID})\s*;", block, re.I))
+        if terminal:
+            name, quoted = _parts(terminal[-1][1])[0]
+            if oracle_identifier(name, quoted=quoted) == package:
+                member_name = out.nodes[owner].name
+                for match in terminal[:-1]:
+                    name, quoted = _parts(match[1])[0]
+                    if oracle_identifier(name, quoted=quoted) == member_name:
+                        end = start + match.end()
+                        break
+                else:
+                    end = start + terminal[-1].start()
+                block = masked[start:end]
+    out.nodes[owner].metadata["body_digest"] = _token_digest(out.source[start:end])
+    for match in sorted(
+        [*_CALL.finditer(block), *_BARE_CALL.finditer(block)], key=lambda item: item.start(1)
+    ):
+        at = start + match.start(1)
+        raw = match[1]
+        names = _parts(raw)
+        identifiers = [oracle_identifier(value, quoted=quoted) for value, quoted in names]
+        if (
+            ("@" in match[0][len(raw):] and match.re is _CALL)
+            or ("DBMS_SQL" in identifiers)
+            or (len(names) == 1 and not names[0][1] and identifiers[0] in _NON_CALL)
+            or re.search(
+                r"\b(?:PROCEDURE|FUNCTION|INTO|UPDATE)\s*$",
+                block[max(0, match.start(1) - 80) : match.start(1)], re.I,
+            )
+        ):
+            continue
+        line = 1 + out.source.count("\n", 0, at)
+        out.reference(
+            owner, raw, "oracle_callable", line, "oracle.call",
+            certainty=Certainty.CONFIRMED if len(identifiers) == 3 else Certainty.INFERRED,
+            metadata={"oracle_scope": [schema, package]},
+        )
 
 
 def analyze_oracle(source: str, file: str, default_schema: str | None = None) -> AdapterResult:
@@ -83,11 +175,18 @@ def analyze_oracle(source: str, file: str, default_schema: str | None = None) ->
             line,
             "oracle.declaration",
         )
+        end = declarations[index + 1].start() if index + 1 < len(declarations) else len(source)
+        folded_schema = oracle_identifier(schema, quoted=schema_q)
+        folded_name = oracle_identifier(name, quoted=quoted)
+        if kind in {"procedure", "function", "trigger"}:
+            out.nodes[node].metadata["oracle_callable"] = [folded_schema, folded_name]
+            _callable_region(out, masked, node, match.end(), end, schema=folded_schema)
         if kind in {"package", "package_body"}:
-            end = declarations[index + 1].start() if index + 1 < len(declarations) else len(source)
-            for subprogram in _SUBPROGRAM.finditer(masked, match.end(), end):
-                if keywords[subprogram.start()] == " ":
-                    continue
+            members = [
+                member for member in _SUBPROGRAM.finditer(masked, match.end(), end)
+                if keywords[member.start()] != " "
+            ]
+            for index_member, subprogram in enumerate(members):
                 member, member_q = _parts(subprogram[2])[0]
                 member = oracle_identifier(member, quoted=member_q)
                 at = source.count("\n", 0, subprogram.start()) + 1
@@ -98,8 +197,18 @@ def analyze_oracle(source: str, file: str, default_schema: str | None = None) ->
                     member_kind,
                     at,
                     "oracle.package_member",
+                    oracle_callable=[folded_schema, folded_name, member],
                 )
                 out.link(node, member_id, "contains", at, "oracle.package_member")
+                if kind == "package_body":
+                    member_end = (
+                        members[index_member + 1].start()
+                        if index_member + 1 < len(members) else end
+                    )
+                    _callable_region(
+                        out, masked, member_id, subprogram.end(), member_end,
+                        schema=folded_schema, package=folded_name,
+                    )
         if kind == "table":
             end = _table_end(masked, match.end())
             for _, _, stmt in sql_statements(source[match.start() : end], "oracle"):

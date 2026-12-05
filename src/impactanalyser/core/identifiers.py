@@ -1,6 +1,10 @@
 """Canonical identifier helpers. Adapters own dialect-aware normalization."""
 
+import re
 from urllib.parse import quote
+
+_ORACLE_PART = r'(?:"(?:[^"]|"")+"|[A-Za-z][\w$#]*)'
+_ORACLE_QUALIFIED = re.compile(rf"\s*{_ORACLE_PART}(?:\s*\.\s*{_ORACLE_PART}){{0,2}}\s*")
 
 
 def _segment(value: str) -> str:
@@ -10,6 +14,16 @@ def _segment(value: str) -> str:
 def oracle_identifier(value: str, *, quoted: bool = False) -> str:
     """Oracle unquoted identifiers fold to uppercase; quoted ones preserve case."""
     return value if quoted else value.upper()
+
+
+def oracle_qualified_name(value: str) -> tuple[str, ...]:
+    """Normalize a one- to three-part Oracle name, retaining quoted spelling."""
+    if not _ORACLE_QUALIFIED.fullmatch(value):
+        return ()
+    return tuple(
+        part[1:-1].replace('""', '"') if part.startswith('"') else oracle_identifier(part)
+        for part in re.findall(_ORACLE_PART, value)
+    )
 
 
 def postgres_identifier(value: str, *, quoted: bool = False) -> str:

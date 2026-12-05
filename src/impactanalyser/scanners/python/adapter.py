@@ -6,12 +6,19 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from impactanalyser.core.identifiers import api_operation_id, python_symbol_id
-from impactanalyser.core.models import AdapterResult
+from impactanalyser.core.models import AdapterResult, Certainty
 from impactanalyser.core.observations import Observations
+from impactanalyser.scanners.python.calls import observe_calls
 from impactanalyser.scanners.python.scanner import definitions, module_name
 
 _SQL = re.compile(r"\s*(SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP)\b", re.I)
 _METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
+_ORACLE_NAME = r'(?:"(?:[^"]|"")+"|[A-Za-z][\w$#]*)'
+_ORACLE_TARGET = rf"{_ORACLE_NAME}(?:\s*\.\s*{_ORACLE_NAME}){{1,2}}"
+_ORACLE_BLOCK = re.compile(
+    rf"\s*BEGIN\s+({_ORACLE_TARGET})\s*(?:\((?:[^();']|'(?:[^']|'')*')*\))?\s*;\s*END\s*;\s*",
+    re.I,
+)
 
 
 def _string(node: ast.AST | None) -> str | None:
@@ -96,6 +103,7 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
         out.link(owner, identity, "defines", node.source_line or 1, "python.definition")
         scopes[(node.source_line, node.name)] = identity
     global_bindings, _ = _bindings(tree)
+    observe_calls(tree, out, module, owner, scopes)
     orm_selects = {"sqlalchemy.select"}
     for stmt in tree.body:
         if isinstance(stmt, ast.ImportFrom) and stmt.module == "sqlalchemy" and not stmt.level:
@@ -294,7 +302,16 @@ def _call(
     name = _name(call.func)
     receiver, _, method = name.rpartition(".")
     arg = call.args[0] if call.args else None
-    if name in {"text", "sqlalchemy.text"} or method in {"execute", "executemany"}:
+    if method == "callproc":
+        target = _string(arg)
+        if target and re.fullmatch(_ORACLE_TARGET, target) and "DBMS_SQL" not in target.upper():
+            out.reference(
+                owner, target, "oracle_callable", call.lineno, "python.oracle_call",
+                certainty=Certainty.INFERRED,
+            )
+        else:
+            out.unknown(call.lineno, "python.oracle_call_dynamic", "Oracle callable is not static")
+    elif name in {"text", "sqlalchemy.text"} or method in {"execute", "executemany"}:
         if isinstance(arg, ast.Call) and _name(arg.func) in {"text", "sqlalchemy.text"}:
             return  # The inner text call reports the query.
         if method in {"execute", "executemany"} and _orm_select(arg, orm_selects):
@@ -309,7 +326,16 @@ def _call(
         elif sql is None:
             out.unknown(call.lineno, "python.sql_dynamic", "SQL expression is not a string literal")
         elif arg is not None:
-            _sql_reference(owner, sql, arg, "python.embedded_sql", out)
+            block = _ORACLE_BLOCK.fullmatch(sql)
+            if block and "DBMS_SQL" not in block[1].upper():
+                out.reference(
+                    owner, block[1], "oracle_callable", call.lineno, "python.oracle_call",
+                    certainty=Certainty.INFERRED,
+                )
+            elif re.match(r"\s*(BEGIN|DECLARE)\b", sql, re.I):
+                out.unknown(call.lineno, "python.oracle_call_dynamic", "Unsupported PL/SQL block")
+            else:
+                _sql_reference(owner, sql, arg, "python.embedded_sql", out)
     elif receiver in {"requests", "httpx", "client"} and method in _METHODS:
         target = _string(arg)
         try:

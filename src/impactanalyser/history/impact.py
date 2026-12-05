@@ -35,6 +35,12 @@ from impactanalyser.linking.resolver import link_adapters
 _TARGET_TYPES = {"table", "column", "view", "operation", "endpoint"}
 
 
+def _callable(node: DependencyNode) -> bool:
+    return (node.node_type == "function" and node.id.startswith("py://")) or bool(
+        node.metadata.get("oracle_callable")
+    )
+
+
 def _yaml_digest(root: yaml.Node) -> str:
     """Hash YAML nodes once, independent of mapping order and presentation."""
     memo: dict[int, str] = {}
@@ -150,7 +156,9 @@ def _issues(snap: SourceSnapshot, side: Literal["base", "head"]) -> list[Diagnos
 
 
 def _definitions(snapshot: SourceSnapshot) -> dict[str, DependencyNode]:
-    return {n.id: n for n in snapshot.linked.nodes if n.node_type in _TARGET_TYPES}
+    return {
+        n.id: n for n in snapshot.linked.nodes if n.node_type in _TARGET_TYPES or _callable(n)
+    }
 
 
 def _edge_key(edge: DependencyEdge) -> tuple[str, str, str]:
@@ -172,15 +180,24 @@ def compare_sources(
     incomplete_files = {d.file for d in head.diagnostics} | {
         b.evidence[0].file for b in head.linked.boundaries
     }
+    unreadable_files = {d.file for d in head.diagnostics} | {
+        b.evidence[0].file for b in head.linked.boundaries
+        if b.evidence[0].rule_id == "python.syntax"
+    }
     changes = {}
     for key, node in before.items():
-        if renames.get(node.source_file, node.source_file) in incomplete_files:
+        blocked = unreadable_files if _callable(node) else incomplete_files
+        if renames.get(node.source_file, node.source_file) in blocked:
             continue
         if key not in after:
             # A multiplicity change can remap occurrence IDs without deleting a definition.
             if node.metadata["canonical_id"] not in present:
                 changes[key] = "removed"
         else:
+            old_body = node.metadata.get("body_digest")
+            new_body = after[key].metadata.get("body_digest")
+            if _callable(node) and old_body and new_body and old_body != new_body:
+                changes[key] = "body_changed"
             signature = (str(node.metadata["canonical_id"]), node.source_file)
             other = (str(after[key].metadata["canonical_id"]), after[key].source_file)
             if signature in base_contracts and other in head_contracts:
@@ -242,8 +259,10 @@ def compare_sources(
         ):
             head_edges[(source_id, target_id, edge.relationship)].append(edge)
     graph = DependencyGraph()
+    call_graph = DependencyGraph()
     for node in base.linked.nodes:
         graph.add_node(node)
+        call_graph.add_node(node)
     synonym_columns: dict[str, list[str]] = defaultdict(list)
     for target_id in changes:
         if target_id.startswith("oracle://") and "/column/" in target_id:
@@ -267,6 +286,8 @@ def compare_sources(
                 }
             )
             graph.add_edge(joint)
+            if edge.relationship == "calls":
+                call_graph.add_edge(joint)
             witnesses[joint.model_dump_json()] = pair
             if any(item.rule_id == "oracle.synonym" for item in edge.evidence):
                 for column_id in synonym_columns.get(edge.target_id, []):
@@ -289,7 +310,8 @@ def compare_sources(
     source_nodes = {node.id: node for node in base.linked.nodes} if blast_radius is not None else {}
     for key, change in sorted(changes.items()):
         target = before[key]
-        for consumer, path in sorted(graph.impact_paths(key).items()):
+        traversal = call_graph if _callable(target) else graph
+        for consumer, path in sorted(traversal.impact_paths(key).items()):
             evidence = [dict(revision="base", **target.evidence[0].model_dump(exclude_none=True))]
             anchor = after.get(key) or after.get(key.partition("/column/")[0] + "/table")
             if anchor:
@@ -369,13 +391,15 @@ def compare_sources(
                         **witness_operation.evidence[0].model_dump(exclude_none=True),
                     )
                 )
-            if change.startswith("planned_"):
+            if change.startswith("planned_") or change == "body_changed":
                 if certainty == "confirmed":
                     certainty = "inferred"
                 confidence = min(0.5, confidence)
             rule = (
                 "PG_REMOVED_COLUMN_READ"
                 if change == "removed" and key.startswith("pg://") and target.node_type == "column"
+                else f"CALLABLE_{change}".upper()
+                if _callable(target)
                 else f"{target.node_type}_{change}".upper()
             )
             if blast_radius is not None:

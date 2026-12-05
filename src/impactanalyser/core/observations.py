@@ -86,6 +86,7 @@ class Observations:
         *,
         qualifier: str | None = None,
         certainty: Certainty = Certainty.INFERRED,
+        metadata: dict[str, object] | None = None,
     ) -> None:
         self.references.append(
             SymbolReference(
@@ -97,6 +98,7 @@ class Observations:
                 confidence=1 if certainty == Certainty.CONFIRMED else 0.5,
                 certainty=certainty,
                 evidence=self.evidence(line, rule, certainty),
+                metadata=metadata or {},
             )
         )
 
