@@ -7,7 +7,12 @@ from urllib.parse import quote
 
 from sqlglot import exp
 
-from impactanalyser.core.identifiers import oracle_column_id, oracle_identifier, oracle_object_id
+from impactanalyser.core.identifiers import (
+    oracle_column_id,
+    oracle_identifier,
+    oracle_object_id,
+    oracle_qualified_name,
+)
 from impactanalyser.core.models import AdapterResult, Certainty
 from impactanalyser.core.observations import Observations
 from impactanalyser.core.sql_access import DML, READ, mutation
@@ -316,6 +321,27 @@ def analyze_oracle(source: str, file: str, default_schema: str | None = None) ->
     return out.result()
 
 
+def _query_calls(out: Observations, owner: str, statement: exp.Expression, offset: int) -> bool:
+    found = False
+    for expression in statement.find_all(exp.Dot):
+        function = expression.expression
+        if not isinstance(function, exp.Anonymous) or not expression.this:
+            continue
+        name = function.this
+        if isinstance(name, exp.Identifier):
+            name = name.sql(dialect="oracle")
+        raw = f"{expression.this.sql(dialect='oracle')}.{name}"
+        parts = oracle_qualified_name(raw)
+        if len(parts) < 2 or "DBMS_SQL" in parts:
+            continue
+        out.reference(
+            owner, raw, "oracle_callable", line_at(function, offset), "oracle.sql_call",
+            certainty=Certainty.CONFIRMED,
+        )
+        found = True
+    return found
+
+
 def _query(out: Observations, owner: str, source: str, start: int) -> bool:
     parsed = list(sql_statements(source, "oracle"))
     if len(parsed) != 1:
@@ -332,6 +358,9 @@ def _query(out: Observations, owner: str, source: str, start: int) -> bool:
     if any("@" in table.sql(dialect="oracle") for table in tables):
         return False  # Mixed local and remote aliases need deployment metadata.
     offset = start + line - 1
+    calls = False
+    if not out.nodes[owner].metadata.get("oracle_callable"):
+        calls = _query_calls(out, owner, statement, offset)
     aliases: dict[str, list[str]] = {}
     relations = []
     written_columns = {id(column) for column in write.columns} if write else set()
@@ -384,7 +413,7 @@ def _query(out: Observations, owner: str, source: str, start: int) -> bool:
                 certainty=Certainty.CONFIRMED,
                 metadata=READ,
             )
-    return bool(relations)
+    return bool(relations) or calls
 
 
 def _table_end(masked: str, start: int) -> int:

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from conftest import git
+from pydantic import ValidationError
 
 from impactanalyser.core.models import Certainty
 from impactanalyser.history.comparison import compare_repository
@@ -43,6 +44,65 @@ def _snapshot(sources):
     results = tuple(_analyze(source, path, sources) for path, source in sources.items())
     items = tuple(item for item in results if item is not None)
     return SourceSnapshot(link_adapters(items), items, (), sources)
+
+
+def test_only_executed_python_reads_and_formatted_sql_survive_write():
+    sources = {
+        "postgres/schema.sql": PG_SCHEMA,
+        "report.sql": "SELECT status_code FROM billing.invoices",
+        "queries.py": (
+            "from sqlalchemy import text\n"
+            "REPORT_SQL = 'SELECT status_code FROM billing.invoices'\n"
+            "def query_object(): return text(REPORT_SQL)\n"
+            "def executed(cur): return cur.execute(text(REPORT_SQL))\n"
+        ),
+    }
+    after = {
+        **sources,
+        "report.sql": "-- same read\nSELECT status_code\n  FROM billing.invoices",
+        "write.sql": "UPDATE billing.invoices SET status_code = 'ARCHIVED'",
+    }
+    findings, _ = compare_sources(_snapshot(sources), _snapshot(after))
+    writes = [f for f in findings if f["finding_kind"] == "behavioral_write_to_read"]
+    names = {str(f["consumer_id"]) for f in writes}
+    assert "py://queries:executed" in names
+    assert "py://queries:query_object" not in names
+    assert "py://queries:%3Cmodule%3E" not in names
+    assert any(name.startswith("pg://statement/") for name in names)
+
+
+def test_changed_writer_does_not_hide_alternate_reader_path():
+    before = """def aaa_writer(cur):
+    cur.execute("SELECT status_code FROM billing.invoices")
+def zzz_reader(cur):
+    cur.execute("SELECT status_code FROM billing.invoices")
+def api(cur):
+    aaa_writer(cur)
+    zzz_reader(cur)
+"""
+    after = before.replace(
+        "def zzz_reader",
+        "    cur.execute(\"UPDATE billing.invoices SET status_code = 'ARCHIVED'\")\ndef zzz_reader",
+    )
+    sources = {"postgres/schema.sql": PG_SCHEMA, "app.py": before}
+    findings, _ = compare_sources(_snapshot(sources), _snapshot({**sources, "app.py": after}))
+    write = next(
+        ImpactFinding.model_validate(item)
+        for item in findings
+        if item["consumer_id"] == "py://app:api"
+        and item["finding_kind"] == "behavioral_write_to_read"
+    )
+    assert write.writer is not None and write.writer.writer_id == "py://app:aaa_writer"
+    assert any("zzz_reader(cur)" in item.snippet for item in write.evidence)
+    with pytest.raises(ValidationError, match="cannot claim confirmed"):
+        ImpactFinding.model_validate(
+            {
+                **write.model_dump(),
+                "finding_kind": "behavioral_body_change",
+                "writer": None,
+                "certainty": "confirmed",
+            }
+        )
 
 
 @pytest.mark.parametrize(

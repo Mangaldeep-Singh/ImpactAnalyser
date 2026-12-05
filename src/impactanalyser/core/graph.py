@@ -28,6 +28,7 @@ class DependencyGraph:
         node_id: str,
         *,
         first_hop: Callable[[DependencyEdge], Certainty | None] | None = None,
+        excluded_source: str | None = None,
     ) -> dict[str, tuple[DependencyEdge, ...]]:
         """Return one strongest evidenced path per consumer, nearest hop first.
 
@@ -53,7 +54,7 @@ class DependencyGraph:
                 for _, _, data in self._graph.in_edges(target, data=True)
             ]
             for edge in sorted(incoming, key=lambda e: e.model_dump_json()):
-                if edge.source_id in paths:
+                if edge.source_id in paths or edge.source_id == excluded_source:
                     continue
                 rank = max(weakness, _STRENGTH[edge.certainty])
                 if not path and first_hop is not None:

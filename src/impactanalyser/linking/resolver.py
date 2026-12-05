@@ -74,6 +74,7 @@ class _Index:
         self.ids: dict[str, list[DependencyNode]] = defaultdict(list)
         self.python: dict[str, list[DependencyNode]] = defaultdict(list)
         self.oracle_callables: dict[tuple[str, ...], list[DependencyNode]] = defaultdict(list)
+        self.oracle_packages: set[tuple[str, ...]] = set()
         self.python_roots: set[str] = set()
         for n in nodes:
             canonical = _canonical(n)
@@ -85,6 +86,8 @@ class _Index:
                 self.python[module if name == "<module>" else f"{module}.{name}"].append(n)
             if n.metadata.get("oracle_callable") and n.node_type != "trigger":
                 self.oracle_callables[tuple(n.metadata["oracle_callable"])].append(n)
+            if n.node_type == "package" and canonical.startswith("oracle://"):
+                self.oracle_packages.add(tuple(map(unquote, canonical[9:].split("/")[:2])))
 
     def relations(self, symbol: str, dialect: str, namespace: str | None) -> list[DependencyNode]:
         return [
@@ -204,9 +207,10 @@ def _embedded(ref: SymbolReference, index: _Index) -> tuple[list[SymbolReference
         return [], False  # A literal defined or constructed without execution is inert.
     if not write and not isinstance(statement, exp.Select):
         return [], True
+    read_access = READ if ref.metadata.get("write_context") else {}
     observations: list[tuple[str, str, str | None, str, exp.Expression, dict[str, object]]] = [
         (name, "table", namespace, name, node, write.access() if write and node is write.target
-         else READ)
+         else read_access)
         for name, namespace, node in bindings.values()
     ]
     written_columns = {id(column) for column in write.columns} if write else set()
@@ -249,7 +253,9 @@ def _embedded(ref: SymbolReference, index: _Index) -> tuple[list[SymbolReference
             incomplete = True
             continue
         table, namespace, _ = bindings[visible] if qualifier else next(iter(bindings.values()))
-        observations.append((fold(name, quoted=quoted), "column", namespace, table, column, READ))
+        observations.append(
+            (fold(name, quoted=quoted), "column", namespace, table, column, read_access)
+        )
     result = []
     evidence = ref.evidence[0]
     lines = ref.symbol.split("\n")
@@ -317,9 +323,18 @@ def _candidates(
             keys = [(schema, call_parts[0])]
         elif scope and len(call_parts) == 2:
             keys.append((scope[0], *call_parts))
-        return [
-            n for key in keys for n in _oracle_implementations(index.oracle_callables.get(key, []))
-        ]
+        resolved = []
+        for key in keys:
+            matches = index.oracle_callables.get(key, [])
+            package_key = key[:2]
+            if (
+                len(key) == 3 and package_key in index.oracle_packages
+                and package_key != tuple(scope or ())
+                and not any("/package/" in _canonical(node) for node in matches)
+            ):
+                continue  # A known specification establishes external visibility.
+            resolved.extend(_oracle_implementations(matches))
+        return resolved
     kind = next(iter(ref.expected_types), "")
     embedded = rule in {
         "link.literal_select", "link.oracle_select", "link.literal_dml", "link.oracle_dml"

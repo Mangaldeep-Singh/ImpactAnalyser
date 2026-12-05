@@ -50,6 +50,30 @@ def _body_digest(body: list[ast.stmt]) -> str:
     return sha256(ast.dump(ast.Module(body=body, type_ignores=[])).encode()).hexdigest()
 
 
+def _shadowed_members(body: list[ast.stmt]) -> set[str]:
+    names = {
+        node.id for node in _nodes(body)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))
+    }
+    for member in body:
+        if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        positional = [*member.args.posonlyargs, *member.args.args]
+        if not positional or any(
+            _dotted(item) == ["staticmethod"] for item in member.decorator_list
+        ):
+            continue
+        receiver = positional[0].arg
+        names.update(
+            node.attr for node in _nodes(member.body)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+            and isinstance(node.value, ast.Name)
+            and node.value.id == receiver
+        )
+    return names
+
+
 def _signature(
     function: ast.FunctionDef | ast.AsyncFunctionDef, method: bool
 ) -> PythonSignature:
@@ -93,6 +117,7 @@ class _Calls:
         self.out = out
         self.module = module
         self.scopes = scopes
+        self.shadowed_members: dict[str, set[str]] = {}
 
     def _prefix(self, stmt: ast.ImportFrom) -> str | None:
         if not stmt.level:
@@ -139,6 +164,7 @@ class _Calls:
                 result[stmt.name] = _Binding(
                     f"{qualified}.{stmt.name}",
                     "class" if isinstance(stmt, ast.ClassDef) else "direct",
+                    stmt.lineno,
                 )
             elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
                 prefix = self._prefix(stmt) if isinstance(stmt, ast.ImportFrom) else ""
@@ -174,7 +200,10 @@ class _Calls:
             else:
                 parts = _dotted(value)
                 original = result.get(parts[0]) if parts else None
-                if original and original.kind in {"direct", "import", "callable_alias"}:
+                if (
+                    original and original.line < stmt.lineno
+                    and original.kind in {"direct", "import", "callable_alias"}
+                ):
                     symbol = ".".join([original.target, *parts[1:]])
                     result[target.id] = _Binding(symbol, "callable_alias", stmt.lineno)
         return result
@@ -216,6 +245,7 @@ class _Calls:
                     continue
                 child_name = f"{qualified}.{node.name}"
                 if isinstance(node, ast.ClassDef):
+                    self.shadowed_members[child_name] = _shadowed_members(node.body)
                     self.walk(node.body, child_id, child_name, local, class_owner=child_name)
                     continue
                 self.out.nodes[child_id].metadata["body_digest"] = _body_digest(node.body)
@@ -265,6 +295,9 @@ class _Calls:
         if implicit and len(parts) != 2:
             if len(parts) > 2:
                 self.out.unknown(node.lineno, "python.call_dynamic", "Chained receiver dispatch")
+            return
+        if len(parts) == 2 and parts[1] in self.shadowed_members.get(bound.target, ()):
+            self.out.unknown(node.lineno, "python.call_dynamic", "Callable attribute is reassigned")
             return
         metadata: dict[str, object] = {"call_shape": {
             "positional_count": sum(not isinstance(arg, ast.Starred) for arg in node.args),

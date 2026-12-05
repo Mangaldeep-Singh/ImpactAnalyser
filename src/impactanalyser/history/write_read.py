@@ -20,7 +20,7 @@ def _reading(edge: DependencyEdge) -> bool:
 
 def _key(node: DependencyNode, renames: dict[str, str]) -> tuple[str, str]:
     return (
-        str(node.metadata["canonical_id"]),
+        str(node.metadata.get("statement_digest", node.metadata["canonical_id"])),
         renames.get(node.source_file, node.source_file),
     )
 
@@ -114,19 +114,19 @@ def write_read_paths(
             )
             graph.add_edge(joint)
             witnesses[joint.model_dump_json()] = edge, new
-    paths: dict[str, dict[str, tuple[DependencyEdge, ...]]] = {}
+    paths: dict[tuple[str, str | None], dict[str, tuple[DependencyEdge, ...]]] = {}
     seen = set()
     for writer in writes:
         target_id = head_ids[writer.target_id]
         if not target_id:
             continue
-        if target_id not in paths:
-            paths[target_id] = graph.impact_paths(target_id)
         writer_base_id = head_ids[writer.source_id]
-        for consumer, path in sorted(paths[target_id].items()):
-            # A writer's own predicates and callers do not establish another reader.
-            if any(hop.source_id == writer_base_id for hop in path):
-                continue
+        path_key = target_id, writer_base_id
+        if path_key not in paths:
+            # Exclude the writer before selecting a path, so its callers can have
+            # a separate, valid path through an independent reader.
+            paths[path_key] = graph.impact_paths(target_id, excluded_source=writer_base_id)
+        for consumer, path in sorted(paths[path_key].items()):
             if not any(hop.metadata.get("access") == "read" for hop in path):
                 continue
             identity = (target_id, consumer, writer.source_id, writer.metadata["fingerprint"])

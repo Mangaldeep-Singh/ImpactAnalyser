@@ -110,11 +110,12 @@ class ImpactFinding(HistoryRecord):
     def validate_revisions(self) -> "ImpactFinding":
         if {item.revision for item in self.evidence} != {"base", "head"}:
             raise ValueError("Impact findings require evidence from both revisions")
+        if self.finding_kind.startswith("behavioral_") and self.certainty == Certainty.CONFIRMED:
+            raise ValueError("Behavioral findings cannot claim confirmed certainty")
         if self.finding_kind == "behavioral_write_to_read":
             if (
                 self.writer is None or self.writer.evidence.revision != "head"
                 or self.writer.evidence not in self.evidence
-                or self.certainty == Certainty.CONFIRMED
             ):
                 raise ValueError("Write-to-read findings require grounded head write evidence")
         elif self.writer is not None:

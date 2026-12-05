@@ -185,6 +185,70 @@ END;
     }
 
 
+def test_python_disallows_calls_before_definition_and_shadowed_members():
+    source = """target()
+def target(): pass
+target()
+class Example:
+    def __init__(self, fn):
+        self.shadowed = fn
+    def shadowed(self): pass
+    def direct(self): pass
+    def run(self):
+        self.shadowed()
+        self.direct()
+"""
+    linked = _snapshot({"calls.py": source}).linked
+    assert {
+        (edge.target_id, edge.evidence[0].line)
+        for edge in linked.edges
+        if edge.relationship == "calls"
+    } == {("py://calls:target", 3), ("py://calls:Example.direct", 11)}
+    assert any(boundary.evidence[0].line == 10 for boundary in linked.boundaries)
+
+
+def test_oracle_private_members_and_static_calls_inside_views():
+    snap = _snapshot(
+        {
+            "package.pks": "CREATE PACKAGE HR.PKG AS PROCEDURE PUB; END;\n/",
+            "package.pkb": """CREATE PACKAGE BODY HR.PKG AS
+PROCEDURE HIDDEN IS BEGIN NULL; END;
+PROCEDURE PUB IS BEGIN HIDDEN; END;
+END;
+/""",
+            "external.pls": """CREATE PROCEDURE HR.BATCH IS
+BEGIN
+    HR.PKG.HIDDEN();
+    HR.PKG.PUB();
+END;
+/""",
+            "score.pls": (
+                "CREATE FUNCTION HR.SCORE(x NUMBER) RETURN NUMBER IS BEGIN RETURN x; END;\n/"
+            ),
+            "oracle/view.sql": (
+                "CREATE VIEW HR.SCORES AS SELECT\n"
+                "    HR.SCORE(j.id), HR.SCORE@ARCHIVE(j.id)\n"
+                "FROM HR.JOBS j;"
+            ),
+        }
+    ).linked
+    edges = {
+        (edge.source_id, edge.target_id, edge.evidence[0].line)
+        for edge in snap.edges
+        if edge.relationship == "calls"
+    }
+    assert edges == {
+        (
+            "oracle://HR/PKG/package_body/procedure/PUB",
+            "oracle://HR/PKG/package_body/procedure/HIDDEN",
+            3,
+        ),
+        ("oracle://HR/BATCH/procedure", "oracle://HR/PKG/package_body/procedure/PUB", 4),
+        ("oracle://HR/SCORES/view", "oracle://HR/SCORE/function", 2),
+    }
+    assert any(item.evidence[0].rule_id == "oracle.database_link" for item in snap.boundaries)
+
+
 def test_callers_cli_reads_committed_python_and_oracle_paths(repository):
     repo, _, _ = repository
     for file, source in {**PYTHON, **ORACLE}.items():

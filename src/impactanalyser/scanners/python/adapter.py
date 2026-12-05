@@ -365,14 +365,14 @@ def _call(
             out.unknown(call.lineno, "python.sql_dynamic", "SQL expression is not a string literal")
         elif arg is not None:
             block = _ORACLE_BLOCK.fullmatch(sql)
-            if block and "DBMS_SQL" not in block[1].upper():
+            if block and executing and "DBMS_SQL" not in block[1].upper():
                 out.reference(
                     owner, block[1], "oracle_callable", call.lineno, "python.oracle_call",
                     certainty=Certainty.INFERRED,
                 )
-            elif re.match(r"\s*(BEGIN|DECLARE)\b", sql, re.I):
+            elif executing and re.match(r"\s*(BEGIN|DECLARE)\b", sql, re.I):
                 out.unknown(call.lineno, "python.oracle_call_dynamic", "Unsupported PL/SQL block")
-            else:
+            elif not re.match(r"\s*(BEGIN|DECLARE)\b", sql, re.I):
                 _sql_reference(owner, sql, arg, "python.embedded_sql", out, write_context=executing)
     elif receiver in {"requests", "httpx", "client"} and method in _METHODS:
         target = _string(arg)

@@ -65,6 +65,18 @@ def test_proven_signature_violation_has_exact_head_evidence(old, new, call):
     assert len(graph.paths) == len(findings)
 
 
+def test_new_incompatible_call_in_surviving_consumer_has_head_only_hop():
+    base = "from service import process\n\ndef entry():\n    return 0\n"
+    head = base.replace("return 0", "return process(1)")
+    findings, graph = analyze(definition("x"), definition("x, *, flag"), base, head)
+    assert [(item.consumer_id, item.certainty) for item in findings] == [
+        ("py://consumer:entry", "confirmed"),
+    ]
+    assert len(graph.edges) == 1
+    assert {item.revision for item in graph.edges[0].evidence} == {"head"}
+    assert {item.revision for item in findings[0].evidence} == {"base", "head"}
+
+
 @pytest.mark.parametrize(("old", "new", "call"), [
     ("x", "x, extra=0", "process(1)"),
     ("x", "new", "process(1)"),

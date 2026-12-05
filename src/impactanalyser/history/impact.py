@@ -273,15 +273,19 @@ def compare_sources(
             head_edges[(source_id, target_id, edge.relationship)].append(edge)
     graph = DependencyGraph()
     call_graph = DependencyGraph()
+    signature_graph = DependencyGraph()
     for node in base.linked.nodes:
         graph.add_node(node)
         call_graph.add_node(node)
+        if signature_changes:
+            signature_graph.add_node(node)
     synonym_columns: dict[str, list[str]] = defaultdict(list)
     for target_id in changes:
         if target_id.startswith("oracle://") and "/column/" in target_id:
             table_id = target_id.rsplit("/column/", 1)[0] + "/table"
             synonym_columns[table_id].append(target_id)
-    witnesses = {}
+    witnesses: dict[str, tuple[DependencyEdge | None, DependencyEdge]] = {}
+    witnessed_calls: set[tuple[str, str, str]] = set()
     import_paths: dict[str, dict[str, tuple[DependencyEdge, ...]]] = defaultdict(dict)
     head_call_files: dict[str, set[str]] = defaultdict(set)
     for (_, target_id, relationship), observations in head_edges.items():
@@ -306,6 +310,9 @@ def compare_sources(
             graph.add_edge(joint)
             if edge.relationship == "calls":
                 call_graph.add_edge(joint)
+                if signature_changes:
+                    signature_graph.add_edge(joint)
+                    witnessed_calls.add(_edge_key(edge))
             elif (
                 edge.target_id in signature_changes
                 and edge.evidence[0].rule_id == witness.evidence[0].rule_id == "python.from_import"
@@ -329,13 +336,24 @@ def compare_sources(
                     )
                     graph.add_edge(projected)
                     witnesses[projected.model_dump_json()] = edge, witness
+    for identity, observations in head_edges.items():
+        source_id, target_id, relationship = identity
+        if (
+            relationship != "calls" or target_id not in signature_changes
+            or identity in witnessed_calls
+        ):
+            continue
+        for observation in observations:
+            edge = observation.model_copy(update={"source_id": source_id, "target_id": target_id})
+            signature_graph.add_edge(edge)
+            witnesses[edge.model_dump_json()] = None, observation
     findings: list[dict[str, object]] = []
     blast_nodes: set[str] = set()
     blast_edges: set[str] = set()
     source_nodes = {node.id: node for node in base.linked.nodes} if blast_radius is not None else {}
     def record_path(
         path: Iterable[DependencyEdge],
-        pairs: Iterable[tuple[DependencyEdge, DependencyEdge]],
+        pairs: Iterable[tuple[DependencyEdge | None, DependencyEdge]],
         evidence: list[dict[str, object]],
     ) -> list[str]:
         edge_ids: list[str] = []
@@ -343,6 +361,7 @@ def compare_sources(
             hop_evidence = [
                 dict(revision=revision, **item.model_dump(exclude_none=True))
                 for revision, observation in (("base", old), ("head", new))
+                if observation is not None
                 for item in observation.evidence
             ]
             evidence.extend(hop_evidence)
@@ -466,7 +485,7 @@ def compare_sources(
         first_hop = partial(assess, signature_pair)
         paths = {
             **import_paths[key],
-            **call_graph.impact_paths(key, first_hop=first_hop),
+            **signature_graph.impact_paths(key, first_hop=first_hop),
         }
         for consumer, path in sorted(paths.items()):
             assessment = first_hop(path[0])

@@ -19,7 +19,7 @@ from impactanalyser.core.sql_source import identifier, line_at, relation, sql_st
 
 def analyze_postgres(source: str, file: str) -> AdapterResult:
     out = Observations("postgres", file, source)
-    for line, text, stmt in sql_statements(source, "postgres"):
+    for line, _, stmt in sql_statements(source, "postgres"):
         if not isinstance(
             stmt,
             (
@@ -35,9 +35,12 @@ def analyze_postgres(source: str, file: str) -> AdapterResult:
         ):
             out.unknown(line, "postgres.unsupported", "Unrecognized or unsupported SQL statement")
             continue
-        body_id = hashlib.sha256(f"{file}\0{text}".encode()).hexdigest()
+        normalized = stmt.sql(dialect="postgres", comments=False)
+        body_id = hashlib.sha256(f"{file}\0{normalized}".encode()).hexdigest()
+        statement_digest = hashlib.sha256(normalized.encode()).hexdigest()
         owner = out.node(
-            f"pg://statement/{body_id}", stmt.key, "sql_statement", line, "postgres.statement"
+            f"pg://statement/{body_id}", stmt.key, "sql_statement", line, "postgres.statement",
+            statement_digest=statement_digest,
         )
         # The local IR has no catalog identity or multi-part column qualifier.
         # Dropping those qualifiers could bind a remote name to a local object.
