@@ -17,7 +17,8 @@ _CERTAINTY = [item.value for item in Certainty]
 class Summary:
     confirmed: int
     inferred: int
-    unknown: int
+    changed_scope_unknowns: int
+    baseline_diagnostics: int
     additions: int
     verification: str
 
@@ -27,8 +28,9 @@ def summary(detail: ReportDetail) -> Summary:
     return Summary(
         confirmed=sum(f.certainty == Certainty.CONFIRMED for f in report.findings),
         inferred=sum(f.certainty == Certainty.INFERRED for f in report.findings),
-        unknown=len(report.diagnostics)
+        changed_scope_unknowns=sum(item.diagnostic is not None for item in detail.gates.in_scope)
         + sum(f.certainty == Certainty.UNKNOWN for f in report.findings),
+        baseline_diagnostics=sum(item.diagnostic is not None for item in detail.gates.baseline),
         additions=len(report.safe_additions),
         verification=detail.verification.status.replace("_", " ")
         if detail.verification
@@ -148,8 +150,16 @@ def blast_chart(report: CompareReport, target: str) -> dict[str, Any] | None:
         },
         "legend": {"title": None, "orient": "bottom"},
     }
-    axis = {"type": "quantitative", "axis": None}
-    xy = {field: {"field": field, **axis} for field in ("x", "y")}
+    # Reserve plot space for labels above and to either side of the outer ring.
+    xy = {
+        field: {
+            "field": field,
+            "type": "quantitative",
+            "axis": None,
+            "scale": {"padding": padding},
+        }
+        for field, padding in (("x", 80), ("y", 28))
+    }
     return {
         "height": 425,
         "layer": [
@@ -180,5 +190,6 @@ def blast_chart(report: CompareReport, target: str) -> dict[str, Any] | None:
                 "encoding": {**xy, "text": {"field": "label"}},
             },
         ],
+        "resolve": {"scale": {"color": "independent"}},
         "config": {"view": {"stroke": None}},
     }

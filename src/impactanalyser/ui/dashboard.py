@@ -95,12 +95,14 @@ def _summary(detail: ReportDetail) -> None:
     values: tuple[tuple[str, int | str], ...] = (
         ("Confirmed impacts", counts.confirmed),
         ("Inferred impacts", counts.inferred),
-        ("Unknown blind spots", counts.unknown),
         ("Safe additions", counts.additions),
+        ("Changed-scope unknowns", counts.changed_scope_unknowns),
+        ("Baseline diagnostics", counts.baseline_diagnostics),
         ("Verification", counts.verification),
     )
-    for column, (label, value) in zip(st.columns(len(values)), values, strict=True):
-        column.metric(label, value)
+    for row in (values[:3], values[3:]):
+        for column, (label, value) in zip(st.columns(3), row, strict=True):
+            column.metric(label, value)
 
 
 def _evidence(item: SourceFindingEvidence) -> None:

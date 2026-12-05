@@ -87,6 +87,16 @@ def _detail(case):
     return ReportService._detail(report, (True, True, True))
 
 
+def test_no_change_summary_keeps_diagnostics_outside_changed_scope():
+    changed = _detail("ambiguous")
+    assert summary(changed).changed_scope_unknowns == 1
+    assert summary(changed).baseline_diagnostics == 1
+    unchanged = changed.report.model_copy(update={"files": []})
+    counts = summary(ReportService._detail(unchanged, (True, True, True)))
+    assert counts.changed_scope_unknowns == 0
+    assert counts.baseline_diagnostics == 2
+
+
 def test_view_model_uses_witnessed_edges_and_source_paths():
     detail = _detail("breaking")
     (row,) = impacts(detail.report)
@@ -97,6 +107,9 @@ def test_view_model_uses_witnessed_edges_and_source_paths():
     assert filter_impacts([row], target="unrelated") == []
     chart = blast_chart(detail.report, row.finding.target_id)
     assert chart and len(chart["layer"][0]["data"]["values"]) == 1
+    assert chart["resolve"]["scale"]["color"] == "independent"
+    assert chart["layer"][2]["encoding"]["x"]["scale"]["padding"] >= 78
+    assert chart["layer"][2]["encoding"]["y"]["scale"]["padding"] > 13
     points = chart["layer"][1]["data"]["values"]
     assert [
         (p["symbol"], p["x"], p["y"]) for p in points if p["certainty"] == "changed target"
@@ -162,8 +175,8 @@ def test_launch_commands_bind_to_loopback(monkeypatch, command, module, host_fla
     [
         ("breaking", "Confirmed impacts", "1", "Phased rollout"),
         ("additive", "Safe additions", "1", "Safe additive fast path"),
-        ("ambiguous", "Unknown blind spots", "2", "Manual planning review"),
-        ("oracle", "Unknown blind spots", "2", "Manual planning review"),
+        ("ambiguous", "Changed-scope unknowns", "1", "Manual planning review"),
+        ("oracle", "Changed-scope unknowns", "1", "Manual planning review"),
     ],
 )
 def test_dashboard_renders_report(case, metric, value, heading, monkeypatch, tmp_path):
