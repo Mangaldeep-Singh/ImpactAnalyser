@@ -2,19 +2,27 @@
 
 **Know what your code change can break — before you deploy it.**
 
-ImpactAnalyser is an evidence-backed engineering intelligence platform for analyzing the impact of database, API, and application changes. Its intended architecture combines deterministic static analysis with specialized agents for migration planning and verification.
+ImpactAnalyser traces the impact of database, API, and application changes using
+deterministic source analysis, evidence-backed findings, and local tools for
+migration planning and structural verification.
 
-## Intended product scope
+**Start with the [user guide](docs/user-guide/README.md)** for Windows setup, the
+CLI and HTTP reference, the dashboard walkthrough with real ClearLedger
+screenshots, and the output interpretation manual.
+
+## Local capabilities
 
 - Python source analysis using `ast`
 - SQL schema/change analysis using SQLGlot where supported
 - OpenAPI contract comparison
 - PostgreSQL and Oracle analysis adapters
 - Cross-layer dependency graph with evidence and confidence
-- Risk assessment, migration recommendations, and contract-test generation
-- CLI and web dashboard
+- Grounded offline risk synthesis, migration recommendations, and structural verification
+- CLI, FastAPI service, and Streamlit dashboard
 
-Planned Oracle PL/SQL extraction starts conservatively: package, procedure, function, cursor, and embedded-SQL reference extraction. Unsupported constructs must be reported, not silently treated as understood.
+Oracle analysis covers supported PL/SQL declarations and references.
+Unsupported constructs, dynamic SQL, and external database links can produce
+explicit unknowns for manual review.
 
 ## Development setup
 
@@ -41,7 +49,9 @@ The first release is read-only. It analyzes checked-out repository files and sup
 
 ## Project status
 
-The committed scaffold includes Python definition extraction, shared models, linker and graph primitives. The inspected working tree also contains repository inventory. See the [roadmap](docs/roadmap.md) for stage gates, [architecture](docs/architecture.md) for component maturity, [testing](docs/testing.md) for verification commands and [changelog](CHANGELOG.md) for unreleased changes.
+See the [roadmap](docs/roadmap.md) for stage gates, [architecture](docs/architecture.md)
+for component maturity, [testing](docs/testing.md) for verification commands,
+and [changelog](CHANGELOG.md) for unreleased changes.
 
 ## Architecture contracts
 
