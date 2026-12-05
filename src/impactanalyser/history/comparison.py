@@ -42,10 +42,12 @@ def persist_comparison(
     index: Path,
     *,
     options: tuple[bool, bool, bool] | None = None,
+    detail_payload: str | None = None,
 ) -> None:
     HistoryIndex(index, reader).save_report(
         str(report.report_id),
         report.as_json(),
         int((report.created_at + timedelta(days=30)).timestamp()),
         options=options,
+        detail_payload=detail_payload,
     )

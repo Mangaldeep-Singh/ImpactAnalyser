@@ -22,6 +22,9 @@ _FINGERPRINT = "raw-diff-v1-all-parents"
 _REPORT_OPTIONS = """CREATE TABLE IF NOT EXISTS report_options (
     report_id TEXT PRIMARY KEY NOT NULL REFERENCES reports(report_id) ON DELETE CASCADE,
     synthesis INTEGER NOT NULL, plan INTEGER NOT NULL, verification INTEGER NOT NULL)"""
+_REPORT_DETAILS = """CREATE TABLE IF NOT EXISTS report_details (
+    report_id TEXT PRIMARY KEY NOT NULL REFERENCES reports(report_id) ON DELETE CASCADE,
+    payload TEXT NOT NULL)"""
 _DDL = (
     "CREATE TABLE repository (id TEXT PRIMARY KEY NOT NULL)",
     "CREATE TABLE commits (sha TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL)",
@@ -78,6 +81,7 @@ class StoredComparison:
     payload: str
     report: CompareReport
     options: tuple[bool, bool, bool] = (False, False, False)
+    detail_payload: str | None = None
 
 
 class ReportArchive:
@@ -118,7 +122,14 @@ class ReportArchive:
                 ).fetchone()
                 if flags:
                     options = bool(flags[0]), bool(flags[1]), bool(flags[2])
-            return StoredComparison(payload, report, options)
+            detail = None
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='report_details'"
+            ).fetchone():
+                detail = db.execute(
+                    "SELECT payload FROM report_details WHERE report_id=?", (report_id,)
+                ).fetchone()
+            return StoredComparison(payload, report, options, str(detail[0]) if detail else None)
 
     def list_reports(self, now: int, limit: int) -> list[CompareReport]:
         with closing(self._connect()) as db:
@@ -239,6 +250,7 @@ class HistoryIndex:
         expires_at: int,
         *,
         options: tuple[bool, bool, bool] | None = None,
+        detail_payload: str | None = None,
     ) -> None:
         report = _validate_payload(report_id, payload)
         if report.repository_id != repository_id(self.reader):
@@ -248,6 +260,9 @@ class HistoryIndex:
             if options is not None:
                 db.execute(_REPORT_OPTIONS)
                 db.execute("INSERT INTO report_options VALUES (?,?,?,?)", (report_id, *options))
+            if detail_payload is not None:
+                db.execute(_REPORT_DETAILS)
+                db.execute("INSERT INTO report_details VALUES (?,?)", (report_id, detail_payload))
 
     def symbol_history(
         self,

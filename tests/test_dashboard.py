@@ -14,6 +14,19 @@ from impactanalyser.ui.view_model import blast_chart, filter_impacts, impacts, s
 DASHBOARD = Path(__file__).parents[1] / "src" / "impactanalyser" / "ui" / "dashboard.py"
 
 
+def test_dashboard_rejects_noncanonical_report_uuid(tmp_path, monkeypatch):
+    testing = pytest.importorskip("streamlit.testing.v1")
+    monkeypatch.setenv("IMPACTANALYSER_STORE_DIR", str(tmp_path))
+    ui = testing.AppTest.from_file(str(DASHBOARD), default_timeout=30).run()
+    ui.radio[0].set_value("Load report").run()
+    next(field for field in ui.text_input if field.label == "Or enter report ID").set_value(
+        "AAAAAAAA-0000-4000-8000-000000000001"
+    )
+    next(button for button in ui.button if button.label == "Load report").click().run()
+    assert not ui.exception
+    assert any("valid report ID" in error.value for error in ui.error)
+
+
 def _detail(case):
     report = make_report(breaking=case == "breaking", additive=case == "additive")
     if case == "breaking":
@@ -89,6 +102,34 @@ def test_view_model_uses_witnessed_edges_and_source_paths():
         (p["symbol"], p["x"], p["y"]) for p in points if p["certainty"] == "changed target"
     ] == [(row.finding.target_id, 0.0, 0.0)]
     assert summary(detail).confirmed == 1
+
+
+def test_graph_keeps_confirmed_intermediate_consumer_confirmed():
+    report = _detail("breaking").report
+    graph = report.graph
+    edge = graph.edges[0]
+    downstream = edge.model_copy(
+        update={
+            "id": "/edges/1",
+            "source_id": "app",
+            "target_id": edge.source_id,
+            "certainty": Certainty.INFERRED,
+        }
+    )
+    graph.edges.append(downstream)
+    graph.paths.append(
+        BlastPath(
+            finding_id="/findings/1",
+            target_id=edge.target_id,
+            consumer_id="app",
+            certainty=Certainty.INFERRED,
+            edge_ids=[edge.id, downstream.id],
+        )
+    )
+    chart = blast_chart(report, edge.target_id)
+    colors = {point["symbol"]: point["certainty"] for point in chart["layer"][1]["data"]["values"]}
+    assert colors[edge.source_id] == "confirmed"
+    assert colors["app"] == "inferred"
 
 
 @pytest.mark.parametrize(

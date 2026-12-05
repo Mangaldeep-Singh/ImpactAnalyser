@@ -87,8 +87,11 @@ def blast_chart(report: CompareReport, target: str) -> dict[str, Any] | None:
     edge_map = {edge.id: edge for edge in graph.edges}
     rings: dict[str, int] = {target: 0}
     certainty: dict[str, str] = {}
+    terminal_certainty: dict[str, str] = {}
     seen: dict[str, BlastEdge] = {}
     for path in paths:
+        terminal_certainty[path.consumer_id] = path.certainty.value
+        strength = 0
         for distance, edge_id in enumerate(path.edge_ids, 1):
             edge = edge_map.get(edge_id)
             if edge is None:
@@ -97,9 +100,9 @@ def blast_chart(report: CompareReport, target: str) -> dict[str, Any] | None:
             rings.setdefault(edge.target_id, distance - 1)
             rings[edge.source_id] = min(rings.get(edge.source_id, distance), distance)
             seen[edge.id] = edge
-            strength = max(_CERTAINTY.index(edge.certainty), _CERTAINTY.index(path.certainty))
+            strength = max(strength, _CERTAINTY.index(edge.certainty))
             previous = certainty.get(edge.source_id)
-            if previous is None or strength > _CERTAINTY.index(previous):
+            if previous is None or strength < _CERTAINTY.index(previous):
                 certainty[edge.source_id] = _CERTAINTY[strength]
     if not seen:
         return None
@@ -121,7 +124,7 @@ def blast_chart(report: CompareReport, target: str) -> dict[str, Any] | None:
             "symbol": node_id,
             "label": nodes[node_id].name if node_id in nodes else node_id,
             "file": nodes[node_id].file if node_id in nodes else "",
-            "certainty": certainty.get(node_id, "changed target"),
+            "certainty": terminal_certainty.get(node_id, certainty.get(node_id, "changed target")),
         }
         for node_id, (x, y) in sorted(coords.items())
     ]

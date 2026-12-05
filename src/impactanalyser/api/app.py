@@ -16,6 +16,7 @@ from impactanalyser.api.service import (
     ReportService,
     ReportSummary,
     StoreUnavailable,
+    canonical_report_id,
 )
 from impactanalyser.history.models import BlastRadius, HistoryRecord
 
@@ -29,12 +30,9 @@ class Health(HistoryRecord):
 
 def _uuid(value: str) -> UUID:
     try:
-        report_id = UUID(value)
+        return canonical_report_id(value)
     except ValueError:
         raise HTTPException(422, "Invalid report ID") from None
-    if value != str(report_id):
-        raise HTTPException(422, "Invalid report ID")
-    return report_id
 
 
 def create_app(service: ReportService | None = None) -> FastAPI:

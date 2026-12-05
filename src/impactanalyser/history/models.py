@@ -142,6 +142,46 @@ class CompareReport(Comparison):
     safe_additions: list[SourceFindingEvidence] = []
     graph: BlastRadius | None = None
 
+    @model_validator(mode="after")
+    def validate_graph(self) -> "CompareReport":
+        graph = self.graph
+        if graph is None:
+            return self
+        node_ids = {node.id for node in graph.nodes}
+        edges = {edge.id: edge for edge in graph.edges}
+        if len(node_ids) != len(graph.nodes) or len(edges) != len(graph.edges):
+            raise ValueError("Duplicate blast-radius identity")
+        if any({edge.source_id, edge.target_id} - node_ids for edge in graph.edges):
+            raise ValueError("Blast-radius edge has an unknown endpoint")
+        findings = {f"/findings/{index}": finding for index, finding in enumerate(self.findings)}
+        if (
+            len(graph.paths) != len(findings)
+            or {p.finding_id for p in graph.paths} != findings.keys()
+        ):
+            raise ValueError("Blast-radius paths must correspond to the findings")
+        order = (Certainty.CONFIRMED, Certainty.INFERRED, Certainty.UNKNOWN)
+        for path in graph.paths:
+            finding = findings[path.finding_id]
+            if (path.target_id, path.consumer_id, path.certainty) != (
+                finding.target_id,
+                finding.consumer_id,
+                finding.certainty,
+            ):
+                raise ValueError("Blast-radius path does not match its finding")
+            current = path.target_id
+            visited = {current}
+            for edge_id in path.edge_ids:
+                edge = edges.get(edge_id)
+                if edge is None or edge.target_id != current or edge.source_id in visited:
+                    raise ValueError("Blast-radius path is disconnected")
+                if order.index(edge.certainty) > order.index(path.certainty):
+                    raise ValueError("Blast-radius path certainty exceeds a witnessed edge")
+                current = edge.source_id
+                visited.add(current)
+            if not path.edge_ids or current != path.consumer_id:
+                raise ValueError("Blast-radius path does not reach its consumer")
+        return self
+
     def as_json(self, *, indent: int | None = None) -> str:
         excluded = {"evidence_kind"}
         if self.graph is None:

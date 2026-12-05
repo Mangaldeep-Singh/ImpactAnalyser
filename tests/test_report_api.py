@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+import pytest
 from conftest import git
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
@@ -13,7 +14,7 @@ from impactanalyser.api.service import ReportService
 from impactanalyser.cli.main import app
 
 
-def test_compare_persistence_graph_and_cli_parity(repository, tmp_path):
+def test_compare_persistence_graph_and_cli_parity(repository, tmp_path, monkeypatch):
     repo, _, _ = repository
     schema = repo / "schema.sql"
     schema.write_text("CREATE TABLE public.customer (id integer, email text);", encoding="utf-8")
@@ -49,7 +50,13 @@ def test_compare_persistence_graph_and_cli_parity(repository, tmp_path):
     report = detail["report"]
     report_id = report["report_id"]
     assert client.get(f"/reports/{report_id}").json() == report
-    assert client.get(f"/v1/reports/{report_id}").json() == detail
+    with monkeypatch.context() as patch:
+
+        def fail_regeneration(*args):
+            pytest.fail("Stored enrichment must survive changes to the planner")
+
+        patch.setattr(ReportService, "_detail", fail_regeneration)
+        assert client.get(f"/v1/reports/{report_id}").json() == detail
     assert [r["report_id"] for r in client.get("/v1/reports").json()] == [report_id]
     assert detail["synthesis"]["report_id"] == report_id
     assert detail["migration_plan"]["strategy"] == "phased"
@@ -92,6 +99,12 @@ def test_compare_persistence_graph_and_cli_parity(repository, tmp_path):
         k: v for k, v in report.items() if k not in volatile
     }
     assert git(repo, "status", "--short") == before
+    report["graph"]["paths"][0]["edge_ids"] = ["missing-hop"]
+    with closing(sqlite3.connect(next(service.store_dir.glob("*.sqlite")))) as db, db:
+        db.execute(
+            "UPDATE reports SET payload=? WHERE report_id=?", (json.dumps(report), report_id)
+        )
+    assert client.get(f"/reports/{report_id}").status_code == 503
 
 
 def test_http_error_and_expiry_contract(repository, tmp_path):

@@ -67,12 +67,22 @@ class ReportSummary(HistoryRecord):
     created_at: datetime
 
 
-class ReportDetail(HistoryRecord):
-    report: CompareReport
+def canonical_report_id(value: str) -> UUID:
+    identity = UUID(value)
+    if value != str(identity):
+        raise ValueError("Invalid report ID")
+    return identity
+
+
+class ReportEnrichment(HistoryRecord):
     gates: GroupedGates
     synthesis: Synthesis | None = None
     migration_plan: MigrationPlan | None = None
     verification: VerificationReport | None = None
+
+
+class ReportDetail(ReportEnrichment):
+    report: CompareReport
     _stored_payload: str | None = PrivateAttr(default=None)
 
     @model_serializer(mode="wrap", when_used="json")
@@ -169,7 +179,8 @@ class ReportService:
             ):
                 raise StoreUnavailable("Report store is unavailable")
             self.store_dir.mkdir(parents=True, exist_ok=True)
-            persist_comparison(report, reader, path, options=options)
+            enrichment = ReportEnrichment.model_validate(detail.model_dump(exclude={"report"}))
+            persist_comparison(report, reader, path, detail_payload=enrichment.model_dump_json())
         except (HistoryError, OSError, sqlite3.Error) as exc:
             raise StoreUnavailable("Report store is unavailable") from exc
         return detail
@@ -197,7 +208,14 @@ class ReportService:
         stored = self.lookup(report_id)
         if stored is None:
             return None
-        detail = self._detail(stored.report, stored.options)
+        try:
+            if stored.detail_payload is None:
+                detail = self._detail(stored.report, stored.options)
+            else:
+                enrichment = ReportEnrichment.model_validate_json(stored.detail_payload)
+                detail = ReportDetail(report=stored.report, **enrichment.model_dump())
+        except ValueError as exc:
+            raise StoreUnavailable("Report store is unavailable") from exc
         detail._stored_payload = stored.payload
         return detail
 

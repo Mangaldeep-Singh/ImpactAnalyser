@@ -1,7 +1,5 @@
 """Streamlit entry point for local comparison and report inspection."""
 
-from uuid import UUID
-
 import streamlit as st
 
 from impactanalyser.api.service import (
@@ -11,6 +9,7 @@ from impactanalyser.api.service import (
     ReportDetail,
     ReportService,
     StoreUnavailable,
+    canonical_report_id,
 )
 from impactanalyser.core.models import Certainty
 from impactanalyser.history.models import SourceFindingEvidence
@@ -71,7 +70,7 @@ def _stored_reports(service: ReportService) -> None:
     if not submitted:
         return
     try:
-        identity = UUID(typed or listed or "")
+        identity = canonical_report_id(typed or listed or "")
     except ValueError:
         st.error("Choose a comparison or enter a valid report ID.")
         return
