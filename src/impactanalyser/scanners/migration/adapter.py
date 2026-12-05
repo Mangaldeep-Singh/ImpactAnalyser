@@ -15,7 +15,8 @@ from impactanalyser.core.identifiers import (
 )
 from impactanalyser.core.models import AdapterResult
 from impactanalyser.core.observations import Observations
-from impactanalyser.core.sql_source import line_at, sql_statements
+from impactanalyser.core.sql_access import DML, mutation
+from impactanalyser.core.sql_source import line_at, relation, sql_statements
 
 _ALEMBIC = {
     "create_table",
@@ -407,6 +408,33 @@ def _liquibase(out: Observations, owner: str, dialect: str, available: frozenset
                     out.unknown(line, "migration.liquibase_unsupported", "Unsupported change")
 
 
+def _record_write(
+    out: Observations, owner: str, stmt: exp.Expression, dialect: str, at: int, anchor: bool,
+) -> bool:
+    write = mutation(stmt, dialect)
+    if write is None or write.target.catalog or write.target.args.get("joins"):
+        return False
+    schema, _, table, _ = relation(write.target)
+    if not schema or not table or "@" in write.target.sql(dialect=dialect):
+        return False
+    raw = ".".join(
+        part.sql(dialect=dialect) for part in (write.target.args["db"], write.target.this)
+    )
+    metadata = {**write.access(), "dialect": dialect}
+    out.reference(
+        owner, raw, "table", at if anchor else line_at(write.target, at),
+        "migration.dml", metadata=metadata,
+    )
+    for column in write.columns:
+        part = column.this if isinstance(column, exp.Column) else column
+        if isinstance(part, exp.Identifier):
+            out.reference(
+                owner, f"{raw}.{part.sql(dialect=dialect)}", "column",
+                at if anchor else line_at(column, at), "migration.dml", metadata=metadata,
+            )
+    return True
+
+
 def _sql(
     out: Observations,
     owner: str,
@@ -419,6 +447,10 @@ def _sql(
 ) -> None:
     for line, statement, stmt in sql_statements(source, dialect):
         at = offset if anchor else offset + line - 1
+        if isinstance(stmt, DML):
+            if phase == "forward" and not _record_write(out, owner, stmt, dialect, at, anchor):
+                out.unknown(at, "migration.write_target", "Mutation target is unresolved")
+            continue
         if dialect == "oracle" and _ORACLE_SYNONYM.fullmatch(statement.strip()):
             _record(
                 out,

@@ -9,9 +9,10 @@ from impactanalyser.core.identifiers import api_operation_id, python_symbol_id
 from impactanalyser.core.models import AdapterResult, Certainty
 from impactanalyser.core.observations import Observations
 from impactanalyser.scanners.python.calls import observe_calls
+from impactanalyser.scanners.python.orm_access import orm_access, orm_names
 from impactanalyser.scanners.python.scanner import definitions, module_name
 
-_SQL = re.compile(r"\s*(SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP)\b", re.I)
+_SQL = re.compile(r"\s*(SELECT|INSERT|UPDATE|DELETE|MERGE|WITH|CREATE|ALTER|DROP)\b", re.I)
 _METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 _ORACLE_NAME = r'(?:"(?:[^"]|"")+"|[A-Za-z][\w$#]*)'
 _ORACLE_TARGET = rf"{_ORACLE_NAME}(?:\s*\.\s*{_ORACLE_NAME}){{1,2}}"
@@ -80,7 +81,8 @@ def _bindings(
         name: value
         for stmt in scope.body
         for name, value in [_assignment(stmt)]
-        if value is not None and _string(value) is not None and counts.get(name) == 1
+        if value is not None and (_string(value) is not None or isinstance(value, ast.Call))
+        and counts.get(name) == 1
     }
     return bindings, set(counts)
 
@@ -128,18 +130,25 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
         if literal is not None and (_SQL.match(literal) or name.upper().endswith("_SQL")):
             _sql_reference(owner, literal, value, "python.sql_constant", out)
 
-    pending: list[tuple[ast.AST, str, dict[str, ast.expr]]] = [(tree, owner, global_bindings)]
+    names = orm_names(tree, _scope_nodes(tree), module, path.name == "__init__.py")
+    pending: list[tuple[ast.AST, str, dict[str, ast.expr], dict[str, str]]] = [
+        (tree, owner, global_bindings, names)
+    ]
+    wrapped_sql: set[int] = set()
     while pending:
-        node_ast, scope, bindings = pending.pop()
+        node_ast, scope, bindings, names = pending.pop()
         outer_bindings = bindings
+        outer_names = names
         if isinstance(node_ast, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             scope = scopes.get((node_ast.lineno, node_ast.name), scope)
         if isinstance(node_ast, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             local, shadowed = _bindings(node_ast)
             bindings = {k: v for k, v in bindings.items() if k not in shadowed}
+            names = {k: v for k, v in names.items() if k not in shadowed}
             bindings.update((k, v) for k, v in local.items() if k not in nonlocal_names)
         elif isinstance(node_ast, ast.Lambda):
             bindings = {}
+            names = {}
         if isinstance(node_ast, ast.Import):
             for alias in node_ast.names:
                 out.reference(scope, alias.name, "module", node_ast.lineno, "python.import")
@@ -176,7 +185,16 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
                         else:
                             out.unknown(decorator.lineno, "python.route_dynamic", "Dynamic route")
         elif isinstance(node_ast, ast.Call):
-            _call(node_ast, scope, out, bindings, orm_selects)
+            if (
+                _name(node_ast.func).rsplit(".", 1)[-1] in {"execute", "executemany"}
+                and node_ast.args and isinstance(nested := node_ast.args[0], ast.Call)
+                and _name(nested.func) in {"text", "sqlalchemy.text"}
+            ):
+                wrapped_sql.add(id(nested))
+            if id(node_ast) not in wrapped_sql and not orm_access(
+                node_ast, scope, out, bindings, names
+            ):
+                _call(node_ast, scope, out, bindings, orm_selects)
         pending.extend(
             (
                 child,
@@ -185,6 +203,10 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
                 if isinstance(node_ast, ast.ClassDef)
                 and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
                 else bindings,
+                outer_names
+                if isinstance(node_ast, ast.ClassDef)
+                and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                else names,
             )
             for child in reversed(list(ast.iter_child_nodes(node_ast)))
         )
@@ -215,6 +237,8 @@ def _mapping(node: ast.ClassDef, owner: str, out: Observations) -> None:
             return
         if schema:
             table = f"{schema}.{table}"
+        out.nodes[owner].metadata["orm_table"] = table
+        properties = {}
         table_id = out.node(
             f"{owner}.%3Ctable%3E",
             table,
@@ -231,6 +255,7 @@ def _mapping(node: ast.ClassDef, owner: str, out: Observations) -> None:
             if _name(call.func).rsplit(".", 1)[-1] not in {"Column", "mapped_column"}:
                 continue
             column_name = (_string(call.args[0]) if call.args else None) or prop
+            properties[prop] = column_name
             column_id = out.node(
                 f"{owner}.%3Ccolumn%3E.{prop}",
                 column_name,
@@ -249,6 +274,7 @@ def _mapping(node: ast.ClassDef, owner: str, out: Observations) -> None:
                         out.reference(column_id, target, "column", arg.lineno, "python.foreign_key")
                     else:
                         out.unknown(arg.lineno, "python.foreign_key_dynamic", "Dynamic foreign key")
+        out.nodes[owner].metadata["orm_columns"] = properties
         return
 
 
@@ -276,7 +302,10 @@ def _orm_select(arg: ast.AST | None, selectors: set[str]) -> bool:
     return False
 
 
-def _sql_reference(owner: str, sql: str, value: ast.expr, rule: str, out: Observations) -> None:
+def _sql_reference(
+    owner: str, sql: str, value: ast.expr, rule: str, out: Observations,
+    *, write_context: bool = False,
+) -> None:
     # Constant folding and escapes can produce logical lines that differ from physical lines.
     raw_lines = out.lines[value.lineno - 1 : value.end_lineno]
     literal_lines = len(raw_lines) == len(sql.split("\n")) and all(
@@ -289,6 +318,7 @@ def _sql_reference(owner: str, sql: str, value: ast.expr, rule: str, out: Observ
         value.lineno,
         rule,
         qualifier="literal_lines" if literal_lines else None,
+        metadata={"write_context": True} if write_context else None,
     )
 
 
@@ -312,14 +342,22 @@ def _call(
         else:
             out.unknown(call.lineno, "python.oracle_call_dynamic", "Oracle callable is not static")
     elif name in {"text", "sqlalchemy.text"} or method in {"execute", "executemany"}:
-        if isinstance(arg, ast.Call) and _name(arg.func) in {"text", "sqlalchemy.text"}:
-            return  # The inner text call reports the query.
-        if method in {"execute", "executemany"} and _orm_select(arg, orm_selects):
+        executing = method in {"execute", "executemany"}
+        if executing and _orm_select(arg, orm_selects):
             return
         if isinstance(arg, ast.Name):
             assigned = bindings.get(arg.id)
             if assigned is not None and assigned.lineno <= arg.lineno:
                 arg = assigned
+        if (
+            executing and isinstance(arg, ast.Call)
+            and _name(arg.func) in {"text", "sqlalchemy.text"}
+        ):
+            arg = arg.args[0] if arg.args else None
+            if isinstance(arg, ast.Name):
+                assigned = bindings.get(arg.id)
+                if assigned is not None and assigned.lineno <= arg.lineno:
+                    arg = assigned
         sql = _string(arg)
         if sql is None and isinstance(arg, ast.Name):
             out.unknown(call.lineno, "python.sql_name", "SQL name binding is unresolved")
@@ -335,7 +373,7 @@ def _call(
             elif re.match(r"\s*(BEGIN|DECLARE)\b", sql, re.I):
                 out.unknown(call.lineno, "python.oracle_call_dynamic", "Unsupported PL/SQL block")
             else:
-                _sql_reference(owner, sql, arg, "python.embedded_sql", out)
+                _sql_reference(owner, sql, arg, "python.embedded_sql", out, write_context=executing)
     elif receiver in {"requests", "httpx", "client"} and method in _METHODS:
         target = _string(arg)
         try:

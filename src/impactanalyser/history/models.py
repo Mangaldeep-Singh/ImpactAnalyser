@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from impactanalyser.core.models import Certainty
+from impactanalyser.core.sql_access import DmlOperation
 
 
 class HistoryRecord(BaseModel):
@@ -83,6 +84,18 @@ class SourceFindingEvidence(HistoryRecord):
         return self
 
 
+FindingKind = Literal[
+    "schema_change", "call_graph", "behavioral_body_change",
+    "behavioral_write_to_read", "python_signature_break",
+]
+
+
+class WriteSource(HistoryRecord):
+    writer_id: str = Field(min_length=1)
+    operation: DmlOperation
+    evidence: SourceFindingEvidence
+
+
 class ImpactFinding(HistoryRecord):
     rule_id: str = Field(min_length=1)
     target_id: str = Field(min_length=1)
@@ -90,11 +103,22 @@ class ImpactFinding(HistoryRecord):
     certainty: Certainty
     confidence: float = Field(ge=0, le=1)
     evidence: list[SourceFindingEvidence] = Field(min_length=2)
+    finding_kind: FindingKind = "schema_change"
+    writer: WriteSource | None = None
 
     @model_validator(mode="after")
     def validate_revisions(self) -> "ImpactFinding":
         if {item.revision for item in self.evidence} != {"base", "head"}:
             raise ValueError("Impact findings require evidence from both revisions")
+        if self.finding_kind == "behavioral_write_to_read":
+            if (
+                self.writer is None or self.writer.evidence.revision != "head"
+                or self.writer.evidence not in self.evidence
+                or self.certainty == Certainty.CONFIRMED
+            ):
+                raise ValueError("Write-to-read findings require grounded head write evidence")
+        elif self.writer is not None:
+            raise ValueError("Writer evidence is only valid on write-to-read findings")
         return self
 
 

@@ -10,6 +10,7 @@ from sqlglot import exp
 from impactanalyser.core.identifiers import oracle_column_id, oracle_identifier, oracle_object_id
 from impactanalyser.core.models import AdapterResult, Certainty
 from impactanalyser.core.observations import Observations
+from impactanalyser.core.sql_access import DML, READ, mutation
 from impactanalyser.core.sql_source import identifier, line_at, sql_statements
 
 _ID = r'"(?:[^"]|"")+"|[A-Za-z][\w$#]*'
@@ -34,6 +35,10 @@ _CALL = re.compile(
 )
 _BARE_CALL = re.compile(
     rf"(?:\bBEGIN\b|\bTHEN\b|\bELSE\b|;)\s*(({_ID})(?:\s*\.\s*(?:{_ID})){{0,2}})\s*(?=;)",
+    re.I,
+)
+_REGION_SQL = re.compile(
+    r"(?:\b(?:BEGIN|THEN|ELSE|LOOP)\b|(?<=;))\s*((?:SELECT|INSERT|UPDATE|DELETE|MERGE)\b[^;]*);",
     re.I,
 )
 _NON_CALL = {
@@ -117,6 +122,15 @@ def _callable_region(
                     end = start + terminal[-1].start()
                 block = masked[start:end]
     out.nodes[owner].metadata["body_digest"] = _token_digest(out.source[start:end])
+    # The masked text bounds SQL without interpreting literals or dynamic commands.
+    for sql in _REGION_SQL.finditer(_mask(out.source[start:end], quotes=True)):
+        sql_start, sql_end = sql.span(1)
+        _query(
+            out,
+            owner,
+            out.source[start + sql_start : start + sql_end],
+            1 + out.source.count("\n", 0, start + sql_start),
+        )
     for match in sorted(
         [*_CALL.finditer(block), *_BARE_CALL.finditer(block)], key=lambda item: item.start(1)
     ):
@@ -294,7 +308,9 @@ def analyze_oracle(source: str, file: str, default_schema: str | None = None) ->
             "Body or statements outside the supported Oracle declaration subset",
         )
     elif keywords.strip() and not simple_query:
-        for start, text, _ in sql_statements(source, "oracle"):
+        for start, text, statement in sql_statements(source, "oracle"):
+            if isinstance(statement, (exp.Select, *DML)) and _query(out, owner, text, start):
+                continue
             if not _DECLARE.match(_mask(text, quotes=False)):
                 out.unknown(start, "oracle.unsupported_statement", "Unsupported Oracle statement")
     return out.result()
@@ -304,31 +320,52 @@ def _query(out: Observations, owner: str, source: str, start: int) -> bool:
     parsed = list(sql_statements(source, "oracle"))
     if len(parsed) != 1:
         return False
-    line, _, select = parsed[0]
-    if not isinstance(select, exp.Select):
+    line, _, statement = parsed[0]
+    if not isinstance(statement, (exp.Select, *DML)):
         return False
-    if any(select.find_all(exp.CTE, exp.Subquery)):
+    if any(statement.find_all(exp.CTE, exp.Subquery)):
         return False
+    write = mutation(statement, "oracle")
+    if write is None and not isinstance(statement, exp.Select):
+        return False
+    tables = list(statement.find_all(exp.Table))
+    if any("@" in table.sql(dialect="oracle") for table in tables):
+        return False  # Mixed local and remote aliases need deployment metadata.
     offset = start + line - 1
     aliases: dict[str, list[str]] = {}
     relations = []
-    for table in select.find_all(exp.Table):
-        if not table.db or table.catalog or "@" in table.sql(dialect="oracle"):
+    written_columns = {id(column) for column in write.columns} if write else set()
+    for table in tables:
+        if not table.db or table.catalog:
             continue
         raw = f"{table.args['db'].sql(dialect='oracle')}.{table.this.sql(dialect='oracle')}"
         alias = table.args.get("alias")
         key, quoted = identifier(alias.this if alias else table.this)
         aliases.setdefault(oracle_identifier(key, quoted=quoted), []).append(raw)
         relations.append(raw)
+        access = write.access() if write and table is write.target else READ
+        rule = "oracle.dml_relation" if write else "oracle.view_relation"
         out.reference(
             owner,
             raw,
             "table",
             line_at(table, offset),
-            "oracle.view_relation",
+            rule,
             certainty=Certainty.CONFIRMED,
+            metadata=access,
         )
-    for col in select.find_all(exp.Column):
+        if write and table is write.target:
+            for column in write.columns:
+                part_node = column.this if isinstance(column, exp.Column) else column
+                if isinstance(part_node, exp.Identifier):
+                    out.reference(
+                        owner, f"{raw}.{part_node.sql(dialect='oracle')}", "column",
+                        line_at(column, offset), rule, certainty=Certainty.CONFIRMED,
+                        metadata=access,
+                    )
+    for col in statement.find_all(exp.Column):
+        if id(col) in written_columns:
+            continue
         part, quoted = identifier(col.args.get("table"))
         choices = aliases.get(oracle_identifier(part, quoted=quoted), []) if part else relations
         if (
@@ -343,8 +380,9 @@ def _query(out: Observations, owner: str, source: str, start: int) -> bool:
                 raw,
                 "column",
                 line_at(col, offset),
-                "oracle.view_relation",
+                "oracle.dml_relation" if write else "oracle.view_relation",
                 certainty=Certainty.CONFIRMED,
+                metadata=READ,
             )
     return bool(relations)
 

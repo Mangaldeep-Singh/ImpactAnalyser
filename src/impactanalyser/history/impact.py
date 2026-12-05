@@ -1,6 +1,7 @@
 """Compare source-backed dependencies at two immutable revisions."""
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import replace
 from hashlib import sha256
 from typing import Literal
@@ -30,6 +31,7 @@ from impactanalyser.history.models import (
     SourceFindingEvidence,
 )
 from impactanalyser.history.snapshot import SourceSnapshot
+from impactanalyser.history.write_read import write_read_paths
 from impactanalyser.linking.resolver import link_adapters
 
 _TARGET_TYPES = {"table", "column", "view", "operation", "endpoint"}
@@ -288,7 +290,7 @@ def compare_sources(
             graph.add_edge(joint)
             if edge.relationship == "calls":
                 call_graph.add_edge(joint)
-            witnesses[joint.model_dump_json()] = pair
+            witnesses[joint.model_dump_json()] = edge, witness
             if any(item.rule_id == "oracle.synonym" for item in edge.evidence):
                 for column_id in synonym_columns.get(edge.target_id, []):
                     # A synonym exposes the table contract, without proving a column read.
@@ -303,11 +305,55 @@ def compare_sources(
                         }
                     )
                     graph.add_edge(projected)
-                    witnesses[projected.model_dump_json()] = pair
+                    witnesses[projected.model_dump_json()] = edge, witness
     findings: list[dict[str, object]] = []
     blast_nodes: set[str] = set()
     blast_edges: set[str] = set()
     source_nodes = {node.id: node for node in base.linked.nodes} if blast_radius is not None else {}
+    def record_path(
+        path: Iterable[DependencyEdge],
+        pairs: Iterable[tuple[DependencyEdge, DependencyEdge]],
+        evidence: list[dict[str, object]],
+    ) -> list[str]:
+        edge_ids: list[str] = []
+        for hop, (old, new) in zip(path, pairs, strict=True):
+            hop_evidence = [
+                dict(revision=revision, **item.model_dump(exclude_none=True))
+                for revision, observation in (("base", old), ("head", new))
+                for item in observation.evidence
+            ]
+            evidence.extend(hop_evidence)
+            if blast_radius is None:
+                continue
+            edge_id = sha256(hop.model_dump_json().encode()).hexdigest()
+            edge_ids.append(edge_id)
+            if edge_id not in blast_edges:
+                blast_edges.add(edge_id)
+                blast_radius.edges.append(
+                    BlastEdge(
+                        id=edge_id,
+                        source_id=hop.source_id,
+                        target_id=hop.target_id,
+                        relationship=hop.relationship,
+                        certainty=hop.certainty,
+                        evidence=[SourceFindingEvidence.model_validate(e) for e in hop_evidence],
+                    )
+                )
+            for node_id in (hop.target_id, hop.source_id):
+                if node_id not in blast_nodes:
+                    blast_nodes.add(node_id)
+                    node = source_nodes[node_id]
+                    blast_radius.nodes.append(
+                        BlastNode(
+                            id=node.id,
+                            name=node.name,
+                            kind=node.node_type,
+                            file=node.source_file,
+                            line=node.source_line,
+                        )
+                    )
+        return edge_ids
+
     for key, change in sorted(changes.items()):
         target = before[key]
         traversal = call_graph if _callable(target) else graph
@@ -341,47 +387,9 @@ def compare_sources(
                                     rule_id="PG_TABLE_SNAPSHOT",
                                 )
                                 break
-            edge_ids: list[str] = []
-            for hop in path:
-                old, new = witnesses[hop.model_dump_json()]
-                explained.update((e.file, e.line) for e in new.evidence)
-                hop_evidence: list[dict[str, object]] = []
-                for revision, observation in (("base", old), ("head", new)):
-                    hop_evidence.extend(
-                        dict(revision=revision, **e.model_dump(exclude_none=True))
-                        for e in observation.evidence
-                    )
-                evidence.extend(hop_evidence)
-                if blast_radius is not None:
-                    edge_id = sha256(hop.model_dump_json().encode()).hexdigest()
-                    edge_ids.append(edge_id)
-                    if edge_id not in blast_edges:
-                        blast_edges.add(edge_id)
-                        blast_radius.edges.append(
-                            BlastEdge(
-                                id=edge_id,
-                                source_id=hop.source_id,
-                                target_id=hop.target_id,
-                                relationship=hop.relationship,
-                                certainty=hop.certainty,
-                                evidence=[
-                                    SourceFindingEvidence.model_validate(e) for e in hop_evidence
-                                ],
-                            )
-                        )
-                    for node_id in (hop.target_id, hop.source_id):
-                        if node_id not in blast_nodes:
-                            blast_nodes.add(node_id)
-                            node = source_nodes[node_id]
-                            blast_radius.nodes.append(
-                                BlastNode(
-                                    id=node.id,
-                                    name=node.name,
-                                    kind=node.node_type,
-                                    file=node.source_file,
-                                    line=node.source_line,
-                                )
-                            )
+            pairs = [witnesses[hop.model_dump_json()] for hop in path]
+            explained.update((e.file, e.line) for _, new in pairs for e in new.evidence)
+            edge_ids = record_path(path, pairs, evidence)
             certainty = path_certainty(list(path)).value
             confidence = path_confidence(list(path))
             if (witness_operation := migration_nodes.get(key)) is not None:
@@ -415,6 +423,10 @@ def compare_sources(
             findings.append(
                 dict(
                     rule_id=rule,
+                    finding_kind=(
+                        "behavioral_body_change" if change == "body_changed" else
+                        "call_graph" if _callable(target) else "schema_change"
+                    ),
                     target_id=key,
                     consumer_id=consumer,
                     certainty=certainty,
@@ -422,6 +434,41 @@ def compare_sources(
                     evidence=evidence,
                 )
             )
+    for impact in write_read_paths(base, head, renames):
+        writer, path = impact.writer, impact.path
+        target_id = path[0].target_id
+        consumer_id = path[-1].source_id
+        writer_evidence = dict(revision="head", **writer.evidence[0].model_dump(exclude_none=True))
+        evidence = [writer_evidence]
+        edge_ids = record_path(path, impact.witness_pairs, evidence)
+        certainty = path_certainty([writer, *path])
+        if certainty == Certainty.CONFIRMED:
+            certainty = Certainty.INFERRED
+        if blast_radius is not None:
+            blast_radius.paths.append(
+                BlastPath(
+                    finding_id=f"/findings/{len(findings)}",
+                    target_id=target_id,
+                    consumer_id=consumer_id,
+                    certainty=certainty,
+                    edge_ids=edge_ids,
+                )
+            )
+        findings.append(
+            dict(
+                rule_id="DML_WRITE_TO_READ",
+                finding_kind="behavioral_write_to_read",
+                target_id=target_id,
+                consumer_id=consumer_id,
+                certainty=certainty,
+                confidence=min(0.5, path_confidence([writer, *path])),
+                writer=dict(
+                    writer_id=writer.source_id, operation=writer.metadata["operation"],
+                    evidence=writer_evidence,
+                ),
+                evidence=evidence,
+            )
+        )
     # An unresolved head use with a unique removed target is accounted for by the finding.
     remaining = {d.reference.model_dump_json() for d in replay.diagnostics}
     diagnostics = tuple(

@@ -194,10 +194,15 @@ class _Calls:
     def _call(self, node: ast.Call, owner: str, bindings: dict[str, _Binding]) -> None:
         parts = _dotted(node.func)
         if not parts:
-            if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call):
-                receiver = _dotted(node.func.value.func)
+            member = node.func
+            while isinstance(member, ast.Attribute) and isinstance(member.value, ast.Call):
+                member = member.value.func
+                receiver = _dotted(member)
                 binding = bindings.get(receiver[0]) if receiver else None
-                if binding and ".".join([binding.target, *receiver[1:]]) == "sqlalchemy.select":
+                if binding and ".".join([binding.target, *receiver[1:]]) in {
+                    "sqlalchemy.select", "sqlalchemy.insert", "sqlalchemy.update",
+                    "sqlalchemy.delete",
+                }:
                     return  # The relational adapter owns SQLAlchemy query chains.
             if isinstance(node.func, (ast.Call, ast.Subscript, ast.Attribute)):
                 self.out.unknown(node.lineno, "python.call_dynamic", "Computed call target")

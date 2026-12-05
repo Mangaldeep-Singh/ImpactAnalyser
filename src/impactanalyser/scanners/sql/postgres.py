@@ -13,6 +13,7 @@ from impactanalyser.core.identifiers import (
 )
 from impactanalyser.core.models import AdapterResult
 from impactanalyser.core.observations import Observations
+from impactanalyser.core.sql_access import DML, READ, mutation
 from impactanalyser.core.sql_source import identifier, line_at, relation, sql_statements
 
 
@@ -28,6 +29,7 @@ def analyze_postgres(source: str, file: str) -> AdapterResult:
                 exp.Insert,
                 exp.Update,
                 exp.Delete,
+                exp.Merge,
                 exp.SetOperation,
             ),
         ):
@@ -48,7 +50,16 @@ def analyze_postgres(source: str, file: str) -> AdapterResult:
                 "Unsupported catalog or column qualification",
             )
             continue
+        if any(node.find_ancestor(exp.CTE, exp.Subquery) for node in stmt.find_all(*DML)):
+            out.unknown(
+                line, "postgres.nested_mutation", "Nested mutation needs separate query scope"
+            )
+            continue
         declared, owner = _declaration(out, owner, stmt, line)
+        write = mutation(stmt, "postgres")
+        reads = isinstance(stmt, (exp.Select, exp.SetOperation)) or bool(
+            next(stmt.find_all(exp.Select), None)
+        )
         if any(alias.args.get("columns") for alias in stmt.find_all(exp.TableAlias)):
             out.unknown(line, "postgres.column_aliases", "Column alias list needs lineage analysis")
             continue
@@ -82,32 +93,37 @@ def analyze_postgres(source: str, file: str) -> AdapterResult:
                 at,
                 "postgres.table_ref",
                 namespace,
+                metadata=write.access() if write and table is write.target
+                else READ if reads or write else None,
             )
-        if isinstance(stmt, exp.Insert) and isinstance(stmt.this, exp.Schema):
-            target = stmt.this.this
-            if isinstance(target, exp.Table):
-                schema, schema_q, name, name_q = relation(target)
-                namespace = (
-                    postgres_object_id(
-                        schema,
-                        name,
-                        quoted=(schema_q, name_q),
-                    ).removesuffix("/table")
-                    if schema
-                    else None
-                )
-                for column in stmt.this.expressions:
-                    name, quoted = identifier(column)
-                    if name:
-                        out.reference(
-                            owner,
-                            postgres_identifier(name, quoted=quoted),
-                            "column",
-                            line_at(column, line),
-                            "postgres.insert_column",
-                            namespace,
-                        )
-        columns = list(stmt.find_all(exp.Column))
+        if write:
+            schema, schema_q, target, target_q = relation(write.target)
+            namespace = (
+                postgres_object_id(schema, target, quoted=(schema_q, target_q)).rsplit("/", 1)[0]
+                if schema else None
+            )
+            for column in write.columns:
+                name, quoted = identifier(column.this if isinstance(column, exp.Column) else column)
+                if name:
+                    out.reference(
+                        owner,
+                        postgres_identifier(name, quoted=quoted),
+                        "column",
+                        line_at(column, line),
+                        "postgres.insert_column" if isinstance(stmt, exp.Insert)
+                        else "postgres.write_column",
+                        namespace,
+                        qualifier=postgres_identifier(target, quoted=target_q),
+                        metadata=write.access(),
+                    )
+        elif isinstance(stmt, DML):
+            out.unknown(
+                line, "postgres.write_target", "Mutation target is not statically supported"
+            )
+        write_columns = {id(column) for column in write.columns} if write else set()
+        columns = [
+            column for column in stmt.find_all(exp.Column) if id(column) not in write_columns
+        ]
         if columns and (
             any(stmt.find_all(exp.CTE, exp.Subquery))
             or sum(1 for _ in stmt.find_all(exp.Select)) > 1
@@ -126,6 +142,7 @@ def analyze_postgres(source: str, file: str) -> AdapterResult:
                     "postgres.column_ref",
                     namespace=None,
                     qualifier=postgres_identifier(qualifier, quoted=qualifier_q) or None,
+                    metadata=READ if reads or write else None,
                 )
     return out.result()
 
