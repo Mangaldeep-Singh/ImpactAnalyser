@@ -159,3 +159,34 @@ All four ClearLedger CLI workflows passed structural preflight. Removal,
 Oracle settlement and ambiguous cleanup selected phased plans. Invoice
 metadata selected the additive plan with its unresolved diagnostics still
 gated. All four remained in manual review with post-step evidence pending.
+
+## 2026-12-05 — Wave 4 / FastAPI and Streamlit
+
+Commit `25b27c5` introduced the shared comparison service, stored reports,
+versioned HTTP endpoints and witnessed blast-radius paths. Commit `d16f158`
+added the dashboard and loopback launchers. The legacy HTTP lookup preserves
+the original CLI report payload.
+
+The independent review of `dadbe29..d16f158` found that downstream inference
+could color a confirmed graph consumer incorrectly, malformed hop paths could
+pass archive validation, stored enrichments could change on reload, and the
+dashboard accepted a UUID spelling rejected by HTTP. Regression tests cover
+the fixes. New service reports persist enrichment atomically. Legacy reports
+can display without a graph, and older option-only reports regenerate their
+enrichments.
+
+Live ClearLedger removal yielded 17 findings, 19 graph nodes, 17 edges and
+17 paths, with 197 in-scope gates and 201 baseline gates. The additive branch
+yielded zero findings, one safe addition, one in-scope gate and 391 baseline
+gates. AppTest loaded both stored reports without runtime exceptions. Both
+loopback launch targets returned HTTP 200 on their health endpoints.
+
+Stage 15 remains in progress under the Stage 12 and Stage 14 acceptance
+dependencies.
+
+Review fix `0044e96` passed final checks. pytest reported
+`188 passed, 1 skipped, 1 warning in 135.47s (0:02:15)`, including the
+ClearLedger inventory test. Native Windows symlink creation skipped with
+WinError 1314. Starlette reported its HTTPX TestClient deprecation warning.
+Ruff reported `All checks passed!`. mypy reported
+`Success: no issues found in 42 source files`.

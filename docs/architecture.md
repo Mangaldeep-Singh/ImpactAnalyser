@@ -1,6 +1,6 @@
 # Architecture
 
-The target is an offline Python analysis pipeline. Inventory and Git history run through their own CLI commands. History comparison reads raw Git blobs, dispatches isolated source adapters, links observations, and compares incoming dependency paths. Runtime synthesis, planning and static verification are available through the CLI. The API and dashboard remain planned.
+The target is an offline Python analysis pipeline. Inventory and Git history run through their own CLI commands. History comparison reads raw Git blobs, dispatches isolated source adapters, links observations, and compares incoming dependency paths. Runtime synthesis, planning and static verification are available through the CLI. The local API and dashboard use the same comparison and report services.
 
 ```mermaid
 flowchart LR
@@ -31,12 +31,31 @@ flowchart LR
 | Agent orchestrator | Structured findings → bounded interpretations | Three runtime specialists use bounded structured findings and report-local citations. The risk specialist also cites bounded unknown diagnostics. The offline backend is deterministic. Trusted providers can implement the same interface. Invalid or late responses fall back to the offline result. |
 | Migration planner and verification | Findings → staged recommendations → claims checked against evidence and test results | The planner generates phased rollout and rollback gates. Verification checks report identity, plan structure and supplied source evidence. Operational checks require manual evidence. A nullable addition can qualify for an additive plan while unresolved evidence retains its manual gates. |
 | CLI | Local inputs → text or JSON | Inventory and local history comparison commands run. History comparison returns source impact and can persist its report with an explicit index path outside the checkout. |
-| FastAPI and Streamlit | Validated requests → common reports → dashboard views | Framework dependencies declared; service and dashboard planned |
+| FastAPI and Streamlit | Validated requests → common reports → dashboard views | Loopback FastAPI and Streamlit share typed reports, witnessed paths and scoped manual gates. |
 | SQLite metadata and analysis history | Private store outside scanned checkout | Local history and report persistence run. The broader history index remains proposed. |
 
 [Accepted decisions](architecture_decisions.md) specify dialect-aware canonical IDs, isolated adapters, a separate linker and structured evidence (file, line, snippet, rule ID where applicable). Keep ambiguous references unresolved. An inferred or unknown hop limits the certainty of its entire path; confidence is a separate bounded measure. [Feasibility](feasibility-study.md) records parser boundaries. The read-only boundary excludes production connections, migration execution and writes into scanned repositories.
 
-The [Day-30 MVP design trace and interface contracts](day-30-mvp.md) follow one removed PostgreSQL column to a surviving Python query, specify the direction of impact traversal, and carry one example report unchanged through SQLite and HTTP retrieval. The owner accepted these design gates for the MVP on 2026-12-01; the four CLI scenarios have runtime fixture coverage. HTTP retrieval remains planned.
+The [Day-30 MVP design trace and interface contracts](day-30-mvp.md) follow one removed PostgreSQL column to a surviving Python query, specify the direction of impact traversal, and carry one example report unchanged through SQLite and HTTP retrieval. The owner accepted these design gates for the MVP on 2026-12-01; the four CLI scenarios have runtime fixture coverage. The legacy HTTP lookup returns the exact stored JSON. Versioned HTTP detail adds graph and gate views along with optional persisted synthesis, planning and verification.
+
+## Local API and dashboard
+
+Both launchers bind to loopback. Set the allowed repository root and an external
+report store in each PowerShell session before starting a surface.
+
+```powershell
+$env:IMPACTANALYSER_REPOSITORY_ROOT = 'D:\Build_with_codex'
+$env:IMPACTANALYSER_STORE_DIR = Join-Path $env:LOCALAPPDATA 'ImpactAnalyser\reports'
+& .\.venv\Scripts\impactanalyser.exe serve --port 8000
+# In another session with the same environment settings
+& .\.venv\Scripts\impactanalyser.exe ui --port 8501
+```
+
+Install the `dashboard` extra for Streamlit. Set `IMPACTANALYSER_REPORT_DB`
+to load an existing CLI SQLite report file. `POST /v1/compare` writes to the
+configured store. `GET /v1/reports` lists active reports, and the versioned
+report routes expose stored details, blast radius and manual gates. The
+approved `GET /reports/{report_id}` returns the original report payload.
 
 ## Adapter coverage
 
