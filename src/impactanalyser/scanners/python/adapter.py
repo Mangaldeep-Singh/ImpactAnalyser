@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from impactanalyser.core.identifiers import api_operation_id, python_symbol_id
 from impactanalyser.core.models import AdapterResult, Certainty
 from impactanalyser.core.observations import Observations
+from impactanalyser.scanners.ml.pipeline import ml_aliases, observe_pipeline, sql_load
 from impactanalyser.scanners.python.calls import observe_calls
 from impactanalyser.scanners.python.orm_access import orm_access, orm_names
 from impactanalyser.scanners.python.scanner import definitions, module_name
@@ -105,6 +106,7 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
         out.link(owner, identity, "defines", node.source_line or 1, "python.definition")
         scopes[(node.source_line, node.name)] = identity
     global_bindings, _ = _bindings(tree)
+    pipeline_aliases = ml_aliases(tree)
     observe_calls(tree, out, module, owner, scopes)
     orm_selects = {"sqlalchemy.select"}
     for stmt in tree.body:
@@ -194,7 +196,8 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
             if id(node_ast) not in wrapped_sql and not orm_access(
                 node_ast, scope, out, bindings, names
             ):
-                _call(node_ast, scope, out, bindings, orm_selects)
+                _call(node_ast, scope, out, bindings, orm_selects, pipeline_aliases)
+        observe_pipeline(node_ast, scope, out, pipeline_aliases, module, bindings)
         pending.extend(
             (
                 child,
@@ -210,6 +213,17 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
             )
             for child in reversed(list(ast.iter_child_nodes(node_ast)))
         )
+    ml_scopes = {
+        ref.source_id for ref in out.references if ref.evidence[0].rule_id.startswith("ml.")
+    }
+    for identity in ml_scopes | {key for key in out.nodes if key.startswith("ml://")}:
+        out.nodes[identity].metadata["layer"] = "ml"
+    for edge in list(out.edges):
+        if edge.relationship == "declares_route" and edge.source_id in ml_scopes:
+            out.link(
+                edge.target_id, edge.source_id, "implemented_by",
+                edge.evidence[0].line or 1, "ml.serving_implementation",
+            )
     return out.result()
 
 
@@ -304,7 +318,7 @@ def _orm_select(arg: ast.AST | None, selectors: set[str]) -> bool:
 
 def _sql_reference(
     owner: str, sql: str, value: ast.expr, rule: str, out: Observations,
-    *, write_context: bool = False,
+    *, write_context: bool = False, sql_call_line: int | None = None,
 ) -> None:
     # Constant folding and escapes can produce logical lines that differ from physical lines.
     raw_lines = out.lines[value.lineno - 1 : value.end_lineno]
@@ -318,7 +332,10 @@ def _sql_reference(
         value.lineno,
         rule,
         qualifier="literal_lines" if literal_lines else None,
-        metadata={"write_context": True} if write_context else None,
+        metadata={
+            **({"write_context": True} if write_context else {}),
+            **({"sql_call_line": sql_call_line} if sql_call_line is not None else {}),
+        },
     )
 
 
@@ -328,11 +345,24 @@ def _call(
     out: Observations,
     bindings: dict[str, ast.expr],
     orm_selects: set[str],
+    pipeline_aliases: dict[str, str],
 ) -> None:
     name = _name(call.func)
     receiver, _, method = name.rpartition(".")
     arg = call.args[0] if call.args else None
-    if method == "callproc":
+    if sql_load(call, pipeline_aliases):
+        arg = arg or next((kw.value for kw in call.keywords if kw.arg in {"sql", "query"}), None)
+        if isinstance(arg, ast.Name):
+            assigned = bindings.get(arg.id)
+            if assigned is not None and assigned.lineno <= arg.lineno:
+                arg = assigned
+        if arg is not None and (sql := _string(arg)) is not None:
+            _sql_reference(
+                owner, sql, arg, "ml.sql_load", out, write_context=True, sql_call_line=call.lineno,
+            )
+        else:
+            out.unknown(call.lineno, "ml.dynamic_sql", "DataFrame SQL load is not static")
+    elif method == "callproc":
         target = _string(arg)
         if target and re.fullmatch(_ORACLE_TARGET, target) and "DBMS_SQL" not in target.upper():
             out.reference(

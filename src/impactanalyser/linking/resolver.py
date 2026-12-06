@@ -71,6 +71,7 @@ def _project(nodes: list[DependencyNode], file: str) -> list[DependencyNode]:
 class _Index:
     def __init__(self, nodes: Iterable[DependencyNode]) -> None:
         self.names: dict[str, list[DependencyNode]] = defaultdict(list)
+        self.files: dict[str, list[DependencyNode]] = defaultdict(list)
         self.ids: dict[str, list[DependencyNode]] = defaultdict(list)
         self.python: dict[str, list[DependencyNode]] = defaultdict(list)
         self.oracle_callables: dict[tuple[str, ...], list[DependencyNode]] = defaultdict(list)
@@ -80,6 +81,7 @@ class _Index:
             canonical = _canonical(n)
             self.ids[canonical].append(n)
             self.names[n.name].append(n)
+            self.files[n.source_file].append(n)
             if canonical.startswith("py://") and n.node_type in {"module", "class", "function"}:
                 module, _, name = unquote(canonical[5:]).partition(":")
                 self.python_roots.add(module.split(".")[0])
@@ -297,12 +299,83 @@ def _embedded(ref: SymbolReference, index: _Index) -> tuple[list[SymbolReference
     return result, incomplete
 
 
+def _ml_candidates(
+    index: _Index, ref: SymbolReference, kind: str, peers: list[SymbolReference],
+) -> list[DependencyNode]:
+    file = ref.evidence[0].file.partition("#cell-")[0]
+    if kind == "ml_column":
+        provenance = []
+        location = ref.metadata.get("sql_call_line")
+        for peer in peers:
+            if (
+                location is None or peer.expected_types != ["sql_statement"]
+                or peer.metadata.get("sql_call_line") != location
+            ):
+                continue
+            expanded, _ = _embedded(peer, index)
+            for bound in expanded:
+                if bound.expected_types == ["column"] and bound.symbol == ref.symbol:
+                    provenance.extend(_candidates(index, bound, [], False))
+        columns = {node.id: node for node in provenance if node.node_type == "column"}
+        if columns:
+            return list(columns.values())
+        if location is not None:
+            return []
+        features = [
+            node for node in index.names.get(ref.symbol, [])
+            if node.node_type == "ml_feature" and (
+                not ref.qualifier or node.metadata.get("feature_view") == ref.qualifier
+            )
+        ]
+        if features or ref.qualifier:
+            return _project(features, file)
+        return [
+            node for node in index.names.get(ref.symbol, [])
+            if node.node_type == "column" and node.id.startswith(("pg://", "oracle://"))
+        ]
+    if kind == "ml_feature_list":
+        module, _, name = ref.symbol.rpartition(".")
+        candidates = [
+            node for node in index.names.get(name, [])
+            if node.node_type == kind and (not module or node.metadata.get("module") == module)
+        ]
+        local = [node for node in candidates if node.source_file == file]
+        return local or _project(candidates, file)
+    if kind in {"ml_training_script", "ml_serving_script"}:
+        path = PurePosixPath(ref.symbol)
+        if path.is_absolute() or ".." in path.parts:
+            return []
+        parent = PurePosixPath(file).parent
+        paths = {path.as_posix(), (parent / path).as_posix()}
+        if parent.name in {"config", "configs"}:
+            paths.add((parent.parent / path).as_posix())
+        return [
+            node for possible in sorted(paths) for node in index.files.get(possible, [])
+            if node.node_type == "module" and node.id.startswith("py://")
+        ]
+    if kind == "ml_serving_endpoint":
+        return _project(
+            [node for node in index.names.get(ref.symbol, []) if node.node_type == "operation"],
+            file,
+        )
+    return _project(
+        [node for node in index.names.get(ref.symbol, []) if node.node_type == kind], file,
+    )
+
+
 def _candidates(
     index: _Index, ref: SymbolReference, peers: list[SymbolReference], remote: bool
 ) -> list[DependencyNode]:
     evidence = ref.evidence[0]
     rule = evidence.rule_id
     kind = ref.expected_types[0] if ref.expected_types else ""
+    if kind.startswith("ml_"):
+        return _ml_candidates(index, ref, kind, peers)
+    if rule == "ml.database_source":
+        return [
+            node for dialect in ("pg", "oracle")
+            for node in _qualified(index, ref.symbol, kind, dialect)
+        ]
     if kind == "python_callable":
         return _project(
             [n for n in index.python.get(ref.symbol, []) if n.node_type in {"function", "class"}],
@@ -339,7 +412,7 @@ def _candidates(
     embedded = rule in {
         "link.literal_select", "link.oracle_select", "link.literal_dml", "link.oracle_dml"
     }
-    if embedded or evidence.adapter == "postgres":
+    if embedded or evidence.adapter in {"postgres", "dbt"}:
         dialect = "oracle" if rule in {"link.oracle_select", "link.oracle_dml"} else "pg"
         if kind == "table":
             return index.relations(ref.symbol, dialect, ref.namespace_hint)

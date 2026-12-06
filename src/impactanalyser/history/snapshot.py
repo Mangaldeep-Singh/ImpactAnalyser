@@ -4,7 +4,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
-from impactanalyser.core.models import AdapterResult
+from impactanalyser.core.models import AdapterResult, ParseFailure
 from impactanalyser.core.observations import Observations
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.models import Diagnostic
@@ -22,6 +22,7 @@ from impactanalyser.languages.registry import (
 )
 from impactanalyser.linking.resolver import LinkedSnapshot, link_adapters
 from impactanalyser.scanners.migration.adapter import analyze_migration
+from impactanalyser.scanners.ml.artifacts import analyze_config, analyze_dbt, analyze_notebook
 from impactanalyser.scanners.openapi.adapter import analyze_openapi
 from impactanalyser.scanners.oracle.source import analyze_oracle
 from impactanalyser.scanners.python.adapter import analyze_python
@@ -34,6 +35,7 @@ class SourceSnapshot:
     results: tuple[AdapterResult, ...]
     diagnostics: tuple[Diagnostic, ...]
     sources: dict[str, str]
+    parse_failures: tuple[ParseFailure, ...] = ()
 
 
 def _analyze(
@@ -50,8 +52,14 @@ def _analyze(
         return analyze_migration(
             source, name, family.framework, family.dialect, available_files=frozenset(context or {})
         )
-    if family.key == "python":
+    if family.key in {"python", "feature_store"}:
         return analyze_python(source, Path(name))
+    if family.key == "notebook":
+        return analyze_notebook(source, name)
+    if family.key == "dbt":
+        return analyze_dbt(source, name)
+    if family.key == "ml_config":
+        return analyze_config(source, name)
     if family.key == "oracle_plsql":
         return analyze_oracle(source, name)
     if family.key == "postgresql":
@@ -66,11 +74,15 @@ def _analyze(
 
 
 def read_snapshot(
-    reader: GitReader, sha: str, *, languages: Collection[str] | None = None,
+    reader: GitReader,
+    sha: str,
+    *,
+    languages: Collection[str] | None = None,
 ) -> SourceSnapshot:
     selected = validate_languages(languages) if languages is not None else None
     items = []
     issues = []
+    failures = []
     sources = {}
     context = {}
     total = 0
@@ -103,22 +115,37 @@ def read_snapshot(
             )
             continue
     for name, source in context.items():
+        family = None
         try:
             family = classify_source(name, source, context)
             if family is None:
                 continue
             if selected is not None and family.key not in selected:
-                issues.append(Diagnostic(
-                    rule_id="snapshot.language_scope",
-                    file=name,
-                    reason=f"{REGISTRY[family.key].label} excluded by the requested language scope",
-                ))
+                issues.append(
+                    Diagnostic(
+                        rule_id="snapshot.language_scope",
+                        file=name,
+                        reason=(
+                            f"{REGISTRY[family.key].label} excluded by the requested language scope"
+                        ),
+                    )
+                )
                 continue
             result = _analyze(source, name, context, family=family)
         except (RecursionError, ValueError) as exc:
+            notebook = family is not None and family.key == "notebook"
+            if notebook:
+                failures.append(
+                    ParseFailure(
+                        path=name,
+                        parser="notebook",
+                        error_type=type(exc).__name__,
+                        message="Notebook document could not be parsed",
+                    )
+                )
             issues.append(
                 Diagnostic(
-                    rule_id="snapshot.unavailable",
+                    rule_id="ml.notebook_parse" if notebook else "snapshot.unavailable",
                     file=name,
                     reason=f"Source analysis unavailable ({type(exc).__name__})",
                 )
@@ -136,4 +163,6 @@ def read_snapshot(
             issues.append(
                 Diagnostic(rule_id="migration.replay", reason="Migration ordering exceeded limit")
             )
-    return SourceSnapshot(link_adapters(items), tuple(items), tuple(issues), sources)
+    return SourceSnapshot(
+        link_adapters(items), tuple(items), tuple(issues), sources, tuple(failures)
+    )

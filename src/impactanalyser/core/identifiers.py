@@ -11,6 +11,11 @@ def _segment(value: str) -> str:
     return quote(value, safe="._-$:{}")
 
 
+def ml_symbol_id(kind: str, *parts: str) -> str:
+    """Keep case-sensitive ML names and encode each identity component."""
+    return f"ml://{kind}/" + "/".join(quote(part, safe="") for part in parts)
+
+
 def oracle_identifier(value: str, *, quoted: bool = False) -> str:
     """Oracle unquoted identifiers fold to uppercase; quoted ones preserve case."""
     return value if quoted else value.upper()

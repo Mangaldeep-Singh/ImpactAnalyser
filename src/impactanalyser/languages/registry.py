@@ -12,6 +12,7 @@ from impactanalyser.history.dialect import source_dialect
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.models import HistoryRecord
 from impactanalyser.inventory import EXCLUDED, migration
+from impactanalyser.scanners.ml.detection import ml_family
 
 Layer = Literal["database", "backend", "api", "ml"]
 TreeEntry = tuple[str, str, str, int]
@@ -59,6 +60,13 @@ _LANGUAGES = (
         "database",
         frozenset({".py", ".sql", ".pks", ".pkb", ".pls", ".yml", ".yaml", ".json", ".xml"}),
         "Alembic, Flyway or Liquibase path and source conventions",
+    ),
+    Language("notebook", "Jupyter Notebook", "ml", frozenset({".ipynb"}), "Notebook suffix"),
+    Language("dbt", "dbt SQL", "ml", frozenset({".sql"}), "dbt path or static Jinja macros"),
+    Language("feature_store", "Feature Store", "ml", frozenset({".py"}), "Feast FeatureView"),
+    Language(
+        "ml_config", "ML Config", "ml", frozenset({".yaml", ".yml", ".json"}),
+        "ML-specific declaration keys",
     ),
     Language(
         "typescript",
@@ -164,6 +172,10 @@ def classify_source(name: str, source: str, context: dict[str, str]) -> SourceFa
     )
     if framework:
         return SourceFamily("migrations", framework, dialect)
+    if _is_openapi(source, path):
+        return SourceFamily("openapi")
+    if key := ml_family(path, source):
+        return SourceFamily(key)
     if suffix == ".py":
         return SourceFamily("python")
     if suffix in {".pks", ".pkb", ".pls"} or dialect == "oracle":
@@ -196,7 +208,7 @@ def profile_revision(reader: GitReader, ref: str) -> RepositoryProfile:
             continue
         if not source_candidate(path):
             continue
-        if suffix in {".py", ".xml"}:
+        if suffix in {".ipynb", ".xml"}:
             # These file families can be recognized from their paths.
             context[name] = ""
             continue
