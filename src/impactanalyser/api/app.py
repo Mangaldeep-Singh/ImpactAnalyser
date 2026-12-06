@@ -13,6 +13,7 @@ from impactanalyser.api.service import (
     CompareRequest,
     GroupedGates,
     InvalidComparison,
+    ProfileRequest,
     ReportDetail,
     ReportService,
     ReportSummary,
@@ -21,6 +22,7 @@ from impactanalyser.api.service import (
 )
 from impactanalyser.history.callers import CallerReport
 from impactanalyser.history.models import BlastRadius, HistoryRecord
+from impactanalyser.languages.registry import RepositoryProfile
 
 
 class Health(HistoryRecord):
@@ -63,6 +65,10 @@ def create_app(service: ReportService | None = None) -> FastAPI:
     @app.post("/v1/compare", response_model=ReportDetail, status_code=201)
     def compare(request: CompareRequest) -> ReportDetail:
         return reports.compare(request)
+
+    @app.post("/api/v1/repos/profile", response_model=RepositoryProfile)
+    def profile(request: ProfileRequest) -> RepositoryProfile:
+        return reports.profile(request)
 
     @app.post("/v1/callers", response_model=CallerReport)
     def callers(request: CallersRequest) -> CallerReport:

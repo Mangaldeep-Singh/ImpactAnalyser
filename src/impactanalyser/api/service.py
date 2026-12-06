@@ -23,7 +23,11 @@ from impactanalyser.history.comparison import compare_repository, persist_compar
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.index import ReportArchive, StoredComparison, repository_id
 from impactanalyser.history.models import CompareReport, Diagnostic, HistoryRecord
-from impactanalyser.languages.registry import validate_languages
+from impactanalyser.languages.registry import (
+    RepositoryProfile,
+    profile_revision,
+    validate_languages,
+)
 from impactanalyser.migration.planning import (
     Gate,
     MigrationPlan,
@@ -58,6 +62,13 @@ class CompareRequest(BaseModel):
         if value is not None:
             validate_languages(value)
         return value
+
+
+class ProfileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    repo_path: str = Field(min_length=1, max_length=4096)
+    ref: str = Field(default="HEAD", min_length=1, max_length=512)
 
 
 class CallersRequest(BaseModel):
@@ -177,6 +188,15 @@ class ReportService:
             return reader
         except (HistoryError, OSError, RuntimeError) as exc:
             raise InvalidComparison("Repository directory is missing or unavailable") from exc
+
+    def profile(self, request: ProfileRequest, *, base: str | None = None) -> RepositoryProfile:
+        reader = self._reader(request.repo_path)
+        try:
+            if base is not None:
+                reader.resolve(base)
+            return profile_revision(reader, request.ref)
+        except (HistoryError, OSError, ValueError, RecursionError) as exc:
+            raise InvalidComparison("Revisions are invalid or unavailable for profiling") from exc
 
     def callers(self, request: CallersRequest) -> CallerReport:
         reader = self._reader(request.repo_path)

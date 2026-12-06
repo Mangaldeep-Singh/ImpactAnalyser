@@ -7,6 +7,7 @@ from impactanalyser.api.service import (
     CompareRequest,
     GateDetail,
     InvalidComparison,
+    ProfileRequest,
     ReportDetail,
     ReportService,
     StoreUnavailable,
@@ -15,7 +16,8 @@ from impactanalyser.api.service import (
 from impactanalyser.core.models import Certainty, DependencyEdge
 from impactanalyser.history.callers import CallerReport
 from impactanalyser.history.models import SourceFindingEvidence
-from impactanalyser.ui.view_model import blast_chart, filter_impacts, impacts, summary
+from impactanalyser.languages.registry import REGISTRY, RepositoryProfile
+from impactanalyser.ui.view_model import ImpactRow, blast_chart, filter_impacts, impacts, summary
 
 _FINDING_LABELS = {
     "schema_change": "Schema or contract change",
@@ -23,7 +25,9 @@ _FINDING_LABELS = {
     "behavioral_body_change": "Callable body review",
     "behavioral_write_to_read": "Data write to reader",
     "python_signature_break": "Python signature compatibility",
+    "ml_training_serving_skew": "Training-serving skew",
 }
+_LAYER_LABELS = {"api": "API", "backend": "Backend", "database": "Database", "ml": "ML / Notebooks"}
 
 
 def _call_site(hop: DependencyEdge) -> None:
@@ -77,12 +81,65 @@ def _caller_lookup(service: ReportService) -> None:
                 break
 
 
+def _profile_languages(
+    service: ReportService, repo: str, base: str, head: str,
+) -> list[str] | None:
+    inputs = repo, base, head
+    previous = st.session_state.get("profile_inputs")
+    refresh = st.button("Refresh languages")
+    if inputs != previous or refresh:
+        if previous is not None and inputs != previous:
+            st.session_state.pop("active_report", None)
+        old = st.session_state.pop("language_profile", None)
+        st.session_state["profile_inputs"] = inputs
+        st.session_state.pop("profile_error", None)
+        try:
+            request = ProfileRequest(repo_path=repo, ref=head)
+            with st.spinner("Profiling committed languages…"):
+                profile = service.profile(request, base=base)
+        except ValueError as exc:
+            if refresh or previous is not None:
+                st.session_state.pop("active_report", None)
+            st.session_state["profile_error"] = (
+                str(exc) if isinstance(exc, InvalidComparison) else "Enter a repository and ref."
+            )
+            st.session_state.pop("profile_selection", None)
+        else:
+            st.session_state["language_profile"] = profile
+            old_keys = {row.key for row in old.supported_languages} if old else set()
+            if inputs != previous or old_keys != {row.key for row in profile.supported_languages}:
+                st.session_state.pop("profile_selection", None)
+    if error := st.session_state.get("profile_error"):
+        st.error(f"Language profile unavailable. {error}")
+    result = st.session_state.get("language_profile")
+    if not isinstance(result, RepositoryProfile):
+        return None
+    labels = {row.key: f"{row.label} ({row.file_count})" for row in result.supported_languages}
+    if result.unsupported_languages:
+        unsupported = ", ".join(
+            f"{row.label} ({row.file_count})" for row in result.unsupported_languages
+        )
+        st.caption(f"Unsupported families in target revision · {unsupported}")
+    if result.skipped_files:
+        st.caption(f"Entries skipped while profiling · {result.skipped_files}")
+    if not labels:
+        st.caption("No supported languages detected in the target revision.")
+        return None
+    selected = st.multiselect(
+        "Languages to analyze", labels, default=list(labels), key="profile_selection",
+        format_func=labels.__getitem__,
+        help="File counts refer to the target revision. Deselect families to narrow analysis.",
+    )
+    return list(selected) if set(selected) != labels.keys() else None
+
+
 def _comparison(service: ReportService) -> None:
     st.subheader("Compare revisions")
+    repo = st.text_input("Local repository path", value=".", max_chars=4096)
+    base = st.text_input("Base branch or ref", value="main", max_chars=512)
+    head = st.text_input("Target branch or ref", value="HEAD", max_chars=512)
+    languages = _profile_languages(service, repo, base, head)
     with st.form("compare"):
-        repo = st.text_input("Local repository path", value=".", max_chars=4096)
-        base = st.text_input("Base branch or ref", value="main", max_chars=512)
-        head = st.text_input("Target branch or ref", value="HEAD", max_chars=512)
         synthesis = st.checkbox("Offline AI synthesis", value=True)
         plan = st.checkbox("Migration planning", value=True)
         verify = st.checkbox("Structural verification", value=True)
@@ -99,6 +156,7 @@ def _comparison(service: ReportService) -> None:
                         include_synthesis=synthesis,
                         include_plan=plan,
                         include_verification=verify,
+                        languages=languages,
                     )
                 )
         except (InvalidComparison, StoreUnavailable, ValueError) as exc:
@@ -179,6 +237,23 @@ def _evidence(item: SourceFindingEvidence) -> None:
         st.code(item.snippet, language=None)
 
 
+def _consumer_filters(rows: list[ImpactRow], *, graph: bool = False) -> tuple[str, str]:
+    left, right = st.columns(2)
+    prefix = "Graph consumer" if graph else "Consumer"
+    layers = sorted({row.layer for row in rows if row.layer})
+    layer = left.selectbox(
+        f"{prefix} layer", ["", *layers], format_func=lambda key: _LAYER_LABELS.get(key, "All"),
+    )
+    languages = sorted({
+        row.language for row in rows if row.language and (not layer or row.layer == layer)
+    })
+    language = right.selectbox(
+        f"{prefix} language", ["", *languages],
+        format_func=lambda key: REGISTRY[key].label if key else "All",
+    )
+    return layer or "", language or ""
+
+
 def _blast_radius(detail: ReportDetail) -> None:
     report = detail.report
     rows = impacts(report)
@@ -191,15 +266,24 @@ def _blast_radius(detail: ReportDetail) -> None:
                 for addition in report.safe_additions:
                     _evidence(addition)
         return
-    target = st.selectbox("Graph target", targets)
-    chart = blast_chart(report, target) if target is not None else None
+    graph_layer, graph_language = _consumer_filters(rows, graph=True)
+    visible = filter_impacts(rows, layer=graph_layer, language=graph_language)
+    graph_targets = sorted({row.finding.target_id for row in visible})
+    target = st.selectbox("Graph target", graph_targets)
+    chart = (
+        blast_chart(report, target, finding_ids={row.finding_id for row in visible})
+        if target is not None else None
+    )
     if chart is not None:
         st.vega_lite_chart(chart, theme=None)
         st.caption("Hover for evidence context. Drag to pan and scroll to zoom.")
-    else:
+    elif visible:
         st.info("This report has no stored graph paths.")
+    else:
+        st.info("No consumers match these graph filters.")
 
     st.subheader("Impacted existing code")
+    layer, language = _consumer_filters(rows)
     left, middle, right, last = st.columns(4)
     certainty = left.selectbox("Certainty", ["All", *(item.value for item in Certainty)])
     path = middle.text_input("Application or file path")
@@ -214,6 +298,8 @@ def _blast_radius(detail: ReportDetail) -> None:
         path=path,
         target=inspector_target if inspector_target and inspector_target != "All" else "",
         kind=kind if kind and kind != "All" else "",
+        layer=layer,
+        language=language,
     )
     if not filtered:
         st.info("No findings match these filters.")
