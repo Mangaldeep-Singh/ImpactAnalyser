@@ -4,9 +4,16 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
-from impactanalyser.core.models import Certainty
+from impactanalyser.core.models import Certainty, ParseFailure
 from impactanalyser.core.sql_access import DmlOperation
 
 
@@ -85,8 +92,12 @@ class SourceFindingEvidence(HistoryRecord):
 
 
 FindingKind = Literal[
-    "schema_change", "call_graph", "behavioral_body_change",
-    "behavioral_write_to_read", "python_signature_break",
+    "schema_change",
+    "call_graph",
+    "behavioral_body_change",
+    "behavioral_write_to_read",
+    "python_signature_break",
+    "ml_training_serving_skew",
 ]
 
 
@@ -112,9 +123,24 @@ class ImpactFinding(HistoryRecord):
             raise ValueError("Impact findings require evidence from both revisions")
         if self.finding_kind.startswith("behavioral_") and self.certainty == Certainty.CONFIRMED:
             raise ValueError("Behavioral findings cannot claim confirmed certainty")
+        if self.finding_kind == "ml_training_serving_skew":
+            if self.certainty == Certainty.CONFIRMED:
+                raise ValueError("Training-serving skew cannot claim confirmed certainty")
+            sides = {
+                (item.revision, item.rule_id.rsplit(".", 1)[-1])
+                for item in self.evidence
+                if item.rule_id.startswith("ml_training_serving_skew.")
+            }
+            if len(sides) != 4 or sides != {
+                (revision, role)
+                for revision in ("base", "head")
+                for role in ("training", "serving")
+            }:
+                raise ValueError("Skew requires both sides of the training and serving evidence")
         if self.finding_kind == "behavioral_write_to_read":
             if (
-                self.writer is None or self.writer.evidence.revision != "head"
+                self.writer is None
+                or self.writer.evidence.revision != "head"
                 or self.writer.evidence not in self.evidence
             ):
                 raise ValueError("Write-to-read findings require grounded head write evidence")
@@ -154,6 +180,12 @@ class BlastRadius(HistoryRecord):
     paths: list[BlastPath]
 
 
+class RevisionParseFailure(ParseFailure):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    revision: Literal["base", "head"]
+
+
 class CompareReport(Comparison):
     schema_version: Literal["1.0"] = "1.0"
     evidence_kind: Literal["history"] = "history"
@@ -166,6 +198,14 @@ class CompareReport(Comparison):
     files: list[FileDelta] = []
     safe_additions: list[SourceFindingEvidence] = []
     graph: BlastRadius | None = None
+    parse_failures: list[RevisionParseFailure] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap", when_used="json")
+    def _serialize(self, handler: SerializerFunctionWrapHandler):
+        payload = handler(self)
+        if not self.parse_failures:
+            payload.pop("parse_failures", None)
+        return payload
 
     @model_validator(mode="after")
     def validate_graph(self) -> "CompareReport":

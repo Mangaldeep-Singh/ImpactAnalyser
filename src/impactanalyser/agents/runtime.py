@@ -151,7 +151,7 @@ def _requests(report: CompareReport, budgets: Budgets) -> tuple[list[Request], i
             for f in facts
             if role == Role.RISK
             or (role == Role.SCHEMA and f.target_id.startswith(("pg://", "oracle://")))
-            or (role == Role.APPLICATION and f.consumer_id.startswith(("api://", "py://")))
+            or (role == Role.APPLICATION and f.consumer_id.startswith(("api://", "py://", "ml://")))
         )
         if role == Role.RISK:
             subset += tuple(diagnostics)
@@ -176,6 +176,10 @@ def _claims(request: Request, response: Response) -> tuple[Claim, ...]:
             statement = f"A write to {fact.target_id} may affect {fact.consumer_id}."
         elif fact.rule_id == "CALLABLE_BODY_CHANGED":
             statement = f"Review {fact.consumer_id} after the body change to {fact.target_id}."
+        elif fact.rule_id == "ml_training_serving_skew":
+            statement = (
+                f"Review training-serving skew between {fact.target_id} and {fact.consumer_id}."
+            )
         elif request.role == Role.SCHEMA:
             statement = f"{fact.target_id} is the change target under {fact.rule_id}."
         elif request.role == Role.APPLICATION:

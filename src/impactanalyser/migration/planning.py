@@ -7,7 +7,7 @@ from uuid import UUID
 
 from impactanalyser.agents import Synthesis, validate_synthesis
 from impactanalyser.core.models import Certainty
-from impactanalyser.history.models import CompareReport, HistoryRecord
+from impactanalyser.history.models import CompareReport, HistoryRecord, ImpactFinding
 
 
 class Phase(StrEnum):
@@ -97,6 +97,58 @@ _PHASES = (
     ),
 )
 
+_ML_PHASES = (
+    Step(
+        phase=Phase.BACKFILL,
+        action="Backfill versioned feature values and preserve snapshots for existing models.",
+        rollback_trigger="Pause the feature backfill on freshness or parity failures.",
+        checks=("Check point-in-time joins, feature counts and offline/online coverage.",),
+    ),
+    Step(
+        phase=Phase.VALIDATE,
+        action="Retrain and re-evaluate candidates and validate the serving feature contract.",
+        rollback_trigger="Keep the active model if validation, evaluation or serving parity fails.",
+        checks=(
+            "Compare training and serving column order, types, defaults and transforms.",
+            "Review offline evaluation, calibration and approved acceptance thresholds.",
+        ),
+    ),
+    Step(
+        phase=Phase.SWITCH,
+        action="Canary the versioned feature set and model behind the existing serving contract.",
+        rollback_trigger="Restore serving to the previous model and feature version on regression.",
+        checks=("Compare prediction distributions, freshness and serving error rates.",),
+    ),
+)
+
+
+def _ml_finding(finding: ImpactFinding) -> bool:
+    return (
+        finding.finding_kind == "ml_training_serving_skew"
+        or finding.target_id.startswith("ml://")
+        or finding.consumer_id.startswith("ml://")
+        or any(
+            item.adapter in {"notebook", "dbt", "ml_config", "feature_store"}
+            or item.rule_id.startswith("ml.")
+            for item in finding.evidence
+        )
+    )
+
+
+def _ml_steps() -> tuple[Step, ...]:
+    by_phase = {step.phase: step for step in _ML_PHASES}
+    return tuple(
+        Step(
+            phase=base.phase,
+            action=f"{base.action} {extra.action}",
+            rollback_trigger=f"{base.rollback_trigger} {extra.rollback_trigger}",
+            checks=base.checks + extra.checks,
+        )
+        if (extra := by_phase.get(base.phase))
+        else base
+        for base in _PHASES
+    )
+
 
 def _additive_proof(report: CompareReport) -> bool:
     changed_paths = {delta.new_path for delta in report.files}
@@ -170,11 +222,14 @@ def _plan(report: CompareReport, advisory: tuple[str, ...]) -> MigrationPlan:
                     evidence_id=evidence_id,
                 )
             )
+    has_ml = any(_ml_finding(finding) for finding in report.findings)
     if report.coverage == "partial":
         gates.append(Gate(reason="Complete the missing analysis or obtain manual risk acceptance."))
     strategy: Literal["additive", "phased", "review"]
     steps: tuple[Step, ...]
-    if any(not finding.finding_kind.startswith("behavioral_") for finding in report.findings):
+    if has_ml:
+        strategy, steps = "phased", _ml_steps()
+    elif any(not finding.finding_kind.startswith("behavioral_") for finding in report.findings):
         strategy, steps = "phased", _PHASES
     elif report.findings:
         strategy, steps = "review", ()
@@ -229,6 +284,16 @@ def verify_migration(
     if valid:
         checks.extend(
             Check(
+                name="preflight.ml_lifecycle",
+                status="manual",
+                detail="Validate feature backfill, model evaluation and serving parity in staging.",
+                evidence_id=f"/findings/{index}",
+            )
+            for index, finding in enumerate(report.findings)
+            if _ml_finding(finding)
+        )
+        checks.extend(
+            Check(
                 name="preflight.manual_review",
                 status="manual",
                 detail=gate.reason,
@@ -268,7 +333,11 @@ def _observe(report: CompareReport, plan: MigrationPlan, observed: CompareReport
         or observed.merge_base_sha != report.merge_base_sha
     ):
         return Check(name=name, status="failed", detail="Observed report has unrelated provenance.")
-    if any(not finding.finding_kind.startswith("behavioral_") for finding in observed.findings):
+    if any(
+        finding.finding_kind != "ml_training_serving_skew"
+        and not finding.finding_kind.startswith("behavioral_")
+        for finding in observed.findings
+    ):
         return Check(
             name=name, status="failed", detail="Observed source still has impact findings."
         )
