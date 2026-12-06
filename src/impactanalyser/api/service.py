@@ -13,6 +13,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     SerializerFunctionWrapHandler,
+    field_validator,
     model_serializer,
 )
 
@@ -22,6 +23,7 @@ from impactanalyser.history.comparison import compare_repository, persist_compar
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.index import ReportArchive, StoredComparison, repository_id
 from impactanalyser.history.models import CompareReport, Diagnostic, HistoryRecord
+from impactanalyser.languages.registry import validate_languages
 from impactanalyser.migration.planning import (
     Gate,
     MigrationPlan,
@@ -48,6 +50,14 @@ class CompareRequest(BaseModel):
     include_synthesis: bool = False
     include_plan: bool = False
     include_verification: bool = False
+    languages: list[str] | None = Field(default=None, max_length=64)
+
+    @field_validator("languages")
+    @classmethod
+    def _supported_languages(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None:
+            validate_languages(value)
+        return value
 
 
 class CallersRequest(BaseModel):
@@ -183,7 +193,9 @@ class ReportService:
     def compare(self, request: CompareRequest) -> ReportDetail:
         reader = self._reader(request.repo_path)
         try:
-            report = compare_repository(reader, request.base, request.head)
+            report = compare_repository(
+                reader, request.base, request.head, languages=request.languages,
+            )
         except (HistoryError, OSError, ValueError) as exc:
             raise InvalidComparison("Revisions are invalid or unavailable for comparison") from exc
         options = (

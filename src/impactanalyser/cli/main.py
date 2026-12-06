@@ -15,6 +15,7 @@ from impactanalyser.history.callers import lookup_callers
 from impactanalyser.history.cli import app as history_app
 from impactanalyser.history.git_reader import HistoryError
 from impactanalyser.inventory import scan_repository
+from impactanalyser.languages.registry import profile_repository
 from impactanalyser.migration.cli import agents_app, migration_app
 from impactanalyser.scanners.oracle.adapter import coverage_report
 from impactanalyser.scanners.python.scanner import scan_python_file
@@ -28,6 +29,32 @@ app.add_typer(migration_app, name="migration")
 class OutputFormat(StrEnum):
     json = "json"
     text = "text"
+
+
+@app.command()
+def profile(
+    repo: Path,
+    ref: str = "HEAD",
+    format: OutputFormat = OutputFormat.text,
+) -> None:
+    """Detect language families in one committed repository revision."""
+    try:
+        report = profile_repository(repo, ref)
+    except (HistoryError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    if format == OutputFormat.json:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+    typer.echo(f"Language profile at {report.commit_sha}")
+    for label, entries in (
+        ("Supported", report.supported_languages),
+        ("Unsupported", report.unsupported_languages),
+    ):
+        for entry in entries:
+            typer.echo(f"{label}: {entry.label} ({entry.file_count}) [{entry.layer}] / {entry.key}")
+    if report.skipped_files:
+        typer.echo(f"Skipped files: {report.skipped_files}")
 
 
 @app.command()

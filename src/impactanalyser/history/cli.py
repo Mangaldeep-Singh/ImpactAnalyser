@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Annotated
 
 import typer
 from pydantic import BaseModel
@@ -21,6 +22,7 @@ from impactanalyser.history.models import (
     SourceFindingEvidence,
 )
 from impactanalyser.history.source_query import query_symbol
+from impactanalyser.languages.registry import validate_languages
 
 app = typer.Typer(no_args_is_help=True, help="Inspect local Git history.")
 
@@ -100,11 +102,22 @@ def compare(
     repo: Path = Path("."),
     format: Format = Format.text,
     index: Path | None = None,
+    languages: Annotated[
+        list[str] | None, typer.Option(help="Language keys, comma-separated or repeated."),
+    ] = None,
 ) -> None:
     """Compare a local tip with its unique merge base."""
+    selected = None
+    if languages is not None:
+        try:
+            selected = validate_languages(
+                [key.strip() for value in languages for key in value.split(",")]
+            )
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--languages") from exc
     with _errors():
         reader = GitReader(repo)
-        report = compare_repository(reader, base, head)
+        report = compare_repository(reader, base, head, languages=selected)
         if index is not None:
             persist_comparison(report, reader, index)
         if format == Format.json:

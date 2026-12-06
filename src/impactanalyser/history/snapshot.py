@@ -1,17 +1,25 @@
-"""Read source observations from immutable, unfiltered Git blobs."""
+"""Read source observations from immutable Git blobs."""
 
-import json
-import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
 from impactanalyser.core.models import AdapterResult
 from impactanalyser.core.observations import Observations
-from impactanalyser.history.dialect import source_dialect
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.models import Diagnostic
 from impactanalyser.history.replay import replay_schema
-from impactanalyser.inventory import EXCLUDED, TYPES, migration
+from impactanalyser.languages.registry import (
+    MAX_REVISION_BYTES,
+    MAX_SOURCE_BYTES,
+    REGISTRY,
+    REGULAR_MODES,
+    SourceFamily,
+    classify_source,
+    source_candidate,
+    tree_entries,
+    validate_languages,
+)
 from impactanalyser.linking.resolver import LinkedSnapshot, link_adapters
 from impactanalyser.scanners.migration.adapter import analyze_migration
 from impactanalyser.scanners.openapi.adapter import analyze_openapi
@@ -28,68 +36,52 @@ class SourceSnapshot:
     sources: dict[str, str]
 
 
-def _is_openapi(source: str, path: Path) -> bool:
-    suffix = path.suffix.lower()
-    if suffix not in {".yaml", ".yml", ".json"}:
-        return False
-    if path.stem.lower() in {"openapi", "swagger"}:
-        return True
-    if suffix == ".json":
-        if '"openapi"' not in source:
-            return False
-        try:
-            data = json.loads(source)
-        except (ValueError, RecursionError):
-            return bool(re.match(r'^\s*\{\s*"openapi"\s*:', source))
-        return isinstance(data, dict) and "openapi" in data
-    return bool(re.search(r'(?m)^(?:openapi|["\']openapi["\'])\s*:', source))
-
-
 def _analyze(
     source: str,
     name: str,
     context: dict[str, str] | None = None,
+    *,
+    family: SourceFamily | None = None,
 ) -> AdapterResult | None:
-    path = Path(name)
-    suffix = path.suffix.lower()
-    framework = migration(path, source)
-    dialect = (
-        source_dialect(name, source, context or {}, framework)
-        if framework or suffix == ".sql"
-        else "unknown"
-    )
-    if framework:
+    family = family or classify_source(name, source, context or {})
+    if family is None:
+        return None
+    if family.framework:
         return analyze_migration(
-            source, name, framework, dialect, available_files=frozenset(context or {})
+            source, name, family.framework, family.dialect, available_files=frozenset(context or {})
         )
-    if suffix == ".py":
-        return analyze_python(source, path)
-    if suffix in {".pks", ".pkb", ".pls"} or (suffix == ".sql" and dialect == "oracle"):
+    if family.key == "python":
+        return analyze_python(source, Path(name))
+    if family.key == "oracle_plsql":
         return analyze_oracle(source, name)
-    if suffix == ".sql":
-        if dialect == "conflict":
+    if family.key == "postgresql":
+        if family.dialect == "conflict":
             observations = Observations("snapshot", name, source)
             observations.unknown(1, "snapshot.dialect_conflict", "Conflicting SQL dialect signals")
             return observations.result()
         return analyze_postgres(source, name)
-    if _is_openapi(source, path):
+    if family.key == "openapi":
         return analyze_openapi(source, name)
     return None
 
 
-def read_snapshot(reader: GitReader, sha: str) -> SourceSnapshot:
+def read_snapshot(
+    reader: GitReader, sha: str, *, languages: Collection[str] | None = None,
+) -> SourceSnapshot:
+    selected = validate_languages(languages) if languages is not None else None
     items = []
     issues = []
     sources = {}
     context = {}
     total = 0
-    for name, mode, oid, size in reader.tree_files(sha):
-        path = Path(name)
-        if EXCLUDED.intersection(path.parts[:-1]) or (
-            path.suffix.lower() not in {*TYPES, ".xml"} and path.name != "alembic.ini"
-        ):
+    for name, mode, oid, size in tree_entries(reader, sha):
+        if not source_candidate(Path(name)):
             continue
-        if mode not in {"100644", "100755"} or size > 2_000_000 or total + size > 32_000_000:
+        if (
+            mode not in REGULAR_MODES
+            or size > MAX_SOURCE_BYTES
+            or total + size > MAX_REVISION_BYTES
+        ):
             issues.append(
                 Diagnostic(
                     rule_id="snapshot.skipped",
@@ -112,7 +104,17 @@ def read_snapshot(reader: GitReader, sha: str) -> SourceSnapshot:
             continue
     for name, source in context.items():
         try:
-            result = _analyze(source, name, context)
+            family = classify_source(name, source, context)
+            if family is None:
+                continue
+            if selected is not None and family.key not in selected:
+                issues.append(Diagnostic(
+                    rule_id="snapshot.language_scope",
+                    file=name,
+                    reason=f"{REGISTRY[family.key].label} excluded by the requested language scope",
+                ))
+                continue
+            result = _analyze(source, name, context, family=family)
         except (RecursionError, ValueError) as exc:
             issues.append(
                 Diagnostic(
@@ -125,9 +127,9 @@ def read_snapshot(reader: GitReader, sha: str) -> SourceSnapshot:
         if result is not None:
             items.append(result)
             sources[name] = source
-    if not items:
+    if not items and not any(issue.rule_id == "snapshot.language_scope" for issue in issues):
         issues.append(Diagnostic(rule_id="snapshot.empty", reason="No supported source artifacts"))
-    else:
+    if items:
         try:
             items.append(replay_schema(items, sources))
         except RecursionError:

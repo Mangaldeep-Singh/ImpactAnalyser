@@ -1,5 +1,6 @@
 """Shared read-only comparison used by the CLI and local application."""
 
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -13,15 +14,17 @@ from impactanalyser.history.snapshot import read_snapshot
 
 
 def compare_repository(
-    reader: GitReader, base: str, head: str, *, include_graph: bool = True
+    reader: GitReader, base: str, head: str, *, include_graph: bool = True,
+    languages: Collection[str] | None = None,
 ) -> CompareReport:
     resolved = reader.compare(base, head)
     files = reader.diff(resolved.head_sha, resolved.merge_base_sha)
     renames = {d.old_path: d.new_path for d in files if d.kind == "R" and d.old_path and d.new_path}
-    base_snapshot = read_snapshot(reader, resolved.merge_base_sha)
-    head_snapshot = read_snapshot(reader, resolved.head_sha)
+    base_snapshot = read_snapshot(reader, resolved.merge_base_sha, languages=languages)
+    head_snapshot = read_snapshot(reader, resolved.head_sha, languages=languages)
     graph = BlastRadius(nodes=[], edges=[], paths=[]) if include_graph else None
     findings, issues = compare_sources(base_snapshot, head_snapshot, renames, blast_radius=graph)
+    scoped = any(issue.rule_id == "snapshot.language_scope" for issue in issues)
     return CompareReport(
         **resolved.model_dump(),
         files=files,
@@ -29,7 +32,10 @@ def compare_repository(
         created_at=datetime.now(UTC),
         repository_id=repository_id(reader),
         findings=[ImpactFinding.model_validate(finding) for finding in findings],
-        safe_additions=safe_additions(base_snapshot, head_snapshot, files) if not findings else [],
+        safe_additions=(
+            safe_additions(base_snapshot, head_snapshot, files)
+            if not findings and not scoped else []
+        ),
         coverage="partial" if issues else "complete",
         diagnostics=issues,
         graph=graph,
