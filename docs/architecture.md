@@ -78,6 +78,27 @@ requires positive proof of appended unconstrained nullable columns across the co
 
 Adapter evidence includes file, line, snippet, rule ID, adapter and certainty. Database column IDs retain the established typed `/column/` segment. For example, quoted `"ExternalRefId"` on unquoted `HR.CUSTOMER` is `oracle://HR/CUSTOMER/column/ExternalRefId`.
 
+## Language profiles and ML lifecycle
+
+The language registry owns artifact detection, labels, layers and support
+status. Profiling reads the committed Git tree and bounded source blobs
+without running adapters. Snapshot analysis uses the same classification.
+An explicit language selection records excluded supported files as
+`snapshot.language_scope` diagnostics and marks comparison coverage partial.
+
+ML adapters contribute `ml://` nodes and local observations to the shared
+linker. Notebook cells use one-based `notebook.ipynb#cell-N:line` evidence.
+IPython commands receive explicit diagnostics. Static SQL loads reuse the
+existing SQL linker. DataFrame columns, Feast features, dbt dependencies and
+ML config links retain ambiguity or unknown boundaries where provenance is
+insufficient. The analysis does not load model binaries or run a notebook,
+migration or pipeline.
+
+Training–serving skew uses paired source contracts and evidence from both
+sides. Skew findings are capped at inferred. Affected ML consumers receive
+rollout guidance for feature backfill, model re-evaluation and the serving
+contract. Operational verification requires manual evidence.
+
 ## Callable and data-write impact
 
 The isolated adapters emit call and access observations. The linker resolves

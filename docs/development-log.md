@@ -228,3 +228,35 @@ and five Oracle callers. ClearLedger remained clean at `8743074`.
 Runtime dispatch, unknown Oracle overloads and DB links, and dynamic SQL
 remain coverage boundaries. Behavioral evidence identifies potential effects
 and requires manual validation. Continue with Wave 5 quality engineering.
+
+## 2026-12-07 — Feature Wave A / language scope and ML lifecycle
+
+Commits `9381a98`, `9c9a294`, `78f9102`, and `6859700` added the
+language registry and committed-tree profiler, static ML adapters, inferred
+training–serving skew and ML rollout checks, and the profile API and dashboard
+controls. Language filters mark excluded supported files as partial scope.
+Report storage retains v1 compatibility.
+
+Independent review of `f8dac06..6859700` reproduced false SQL links from
+shadowed Python imports, false skew on coordinated edits with different
+assignment shapes, nested YAML misclassification, commented dbt references,
+and missing serving-local evidence. Commit `343277b` covers each correction
+with regressions. Focused pytest returned `10 passed in 54.88s`.
+The complete `pytest -v -rs` run returned
+`256 passed, 1 skipped, 1 warning in 258.25s (0:04:18)`. The Windows
+symlink test skipped with WinError 1314 and Starlette emitted its HTTPX
+TestClient deprecation warning. Ruff returned `All checks passed!`.
+Mypy returned `Success: no issues found in 53 source files`.
+
+ClearLedger fixture branches are `ml-main` at `64b5140`,
+`feature/ml-drop-risk-tier` at `ac2aff4`, and
+`feature/ml-training-serving-skew` at `91a53ba`. The profile detects
+Notebook, dbt SQL, Feature Store and ML Config only on the ML baseline.
+The drop comparison returned 25 impacts, 14 confirmed and 11 inferred.
+The training-only change returned one inferred skew finding. AppTest
+rendered the drop report and its dynamic language list without exceptions.
+Original branch tips were preserved and the ClearLedger checkout is clean.
+
+Static analysis does not validate runtime feature distributions, model
+artifacts, dynamic notebooks, or arbitrary dbt templates. Continue with the
+Wave 5 quality gates.

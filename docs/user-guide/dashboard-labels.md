@@ -14,6 +14,8 @@ Use this page beside the [visual walkthrough](walkthrough.md). The
 | **Offline AI synthesis** | Attaches the local grounded risk brief. | Enable it for a cited summary of the deterministic findings and diagnostics. |
 | **Migration planning** | Attaches rollout steps and rollback triggers. | Enable it when deciding how to sequence a change. |
 | **Structural verification** | Attaches validation of the report and plan contract and requests the plan. | Enable it to see passed, pending and manual checks. |
+| **Languages to analyze** | Shows supported families found at the target revision, with file counts. | Keep the default selection for broad coverage. Deselect a family for a scoped run and review the resulting coverage diagnostics. |
+| **Refresh languages** | Reads the selected repository and refs again. | Refresh after a branch moves or a new family is committed. |
 | **Run comparison** | Reads the selected commits and stores the result. | Wait for the spinner to disappear and confirm the report heading and resolved SHAs. An invalid submission clears the previous result. |
 | **Recent comparisons**, **Or enter report ID**, **Load report** | Select a saved comparison or supply its lowercase UUID. A typed ID takes precedence. | Use the ID to share a reference within the same local store. Compare again if the report has expired. |
 

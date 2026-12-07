@@ -73,6 +73,14 @@ to act.
 
 ### Finding kinds
 
+`ml_training_serving_skew` indicates that statically visible contracts of
+paired training and serving code diverged. Review the evidence on both
+sides for changed columns or preprocessing, then check the live feature
+schema and model compatibility before rollout. Its certainty is capped at
+inferred. Notebook evidence includes a one-based `#cell-N` suffix and a
+line within that cell. The planner adds ML lifecycle checks when findings
+reach ML components.
+
 | `finding_kind` | What the evidence supports | What to check |
 |---|---|---|
 | `schema_change` | A schema or other structural contract change and its consumers. Older v1 reports default to this kind. | Inspect the surviving head reference and preserve compatibility or update the consumer. |

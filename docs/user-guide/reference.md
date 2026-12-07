@@ -45,6 +45,7 @@ New-Item -ItemType Directory -Force (Split-Path $index) | Out-Null
 | `& $ia scan $repo --format json` | Inventories the current checkout. Default format is `text`. Repeat `--exclude NAME` for literal names or paths. Use `--max-bytes N` to bound each file read. |
 | `& $ia scan-python (Join-Path $repo 'apps/merchant-api/src/merchant_api/db/queries.py')` | Prints one file's Python definitions as JSON. Use `--root PATH` to set the path and module context explicitly. |
 | `& $ia oracle-coverage` | Prints the Oracle adapter's conservative coverage declaration and limitations. |
+| `& $ia profile $repo --ref ml-main --format json` | Counts supported and recognized unsupported file families at a committed ref, grouped by layer. |
 | `& $ia callers fetch_merchant_exposure --repo $repo --ref main --format json` | Lists direct call sites and transitive static callers. Accepts a Python name, qualified Oracle name, or exact ID. Defaults to `HEAD` and text. |
 | `& $ia history compare feature/remove-legacy-risk-code --repo $repo --base main --format json --index $index` | Compares the unique merge base with the target tip. The target is positional. Base defaults to `main`. Include `--index` to save the report in SQLite. |
 | `& $ia history commit HEAD --repo $repo --parents first --format json` | Lists parent-relative file changes. `--parents all` inspects every parent. Use `--blame PATH` for line attribution within that commit. |
@@ -69,6 +70,12 @@ command. Save and chain reports like this:
 & $ia migration verify impact.json plan.json --format json
 ```
 
+Use `--languages python,notebook` on `history compare` to narrow a run.
+The profile output lists the accepted keys for the chosen repository and ref.
+The API accepts the corresponding `languages` array on `POST /v1/compare`.
+Omitting the filter analyzes all supported families. Excluded supported
+files produce partial coverage and scope diagnostics.
+
 Inspect `$LASTEXITCODE` immediately after the command when scripting. Check
 the report's verification and coverage fields as well as the process result.
 The [output manual](outputs.md#exit-codes-and-http-errors) explains each code.
@@ -83,6 +90,7 @@ response contracts. All routes below are relative to
 |---|---|
 | `GET /v1/health` | Health status, app version, API version, and comparison schema version. |
 | `POST /v1/compare` | Creates and stores a comparison. Returns HTTP 201 with the versioned detail envelope. |
+| `POST /api/v1/repos/profile` | Accepts `repo_path` and optional `ref`. Returns the resolved commit, detected supported and unsupported families, and skipped file count. |
 | `POST /v1/callers` | Accepts `repo_path`, `symbol`, and optional `ref` (default `HEAD`). Returns direct call sites and transitive caller paths with source evidence. |
 | `GET /v1/reports?limit=50` | Lists active report summaries. The limit accepts 1 through 100. |
 | `GET /reports/{report_id}` | Returns the original stored comparison JSON. Use this route for the same payload emitted by the history CLI. |
