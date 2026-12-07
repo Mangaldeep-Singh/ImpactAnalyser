@@ -10,7 +10,7 @@ import yaml
 from impactanalyser.core.identifiers import ml_symbol_id
 from impactanalyser.core.models import AdapterResult, EvidenceRecord
 from impactanalyser.core.observations import Observations
-from impactanalyser.scanners.ml.detection import DBT_MACRO
+from impactanalyser.scanners.ml.detection import DBT_MACRO, dbt_code
 from impactanalyser.scanners.python.adapter import analyze_python
 from impactanalyser.scanners.sql.postgres import analyze_postgres
 
@@ -188,10 +188,17 @@ def analyze_dbt(source: str, name: str) -> AdapterResult:
             replacement = "impactanalyser_dbt.unresolved"
         return replacement + "\n" * match[0].count("\n")
 
-    expanded = DBT_MACRO.sub(replace, source)
-    if match := re.search(r"\{[{%#]", expanded):
+    code = dbt_code(source)
+    chunks: list[str] = []
+    offset = 0
+    for match in DBT_MACRO.finditer(code):
+        chunks.extend((source[offset:match.start()], replace(match)))
+        offset = match.end()
+    expanded = "".join((*chunks, source[offset:]))
+    template = re.search(r"\{[{%#]", dbt_code(expanded))
+    if template:
         out.unknown(
-            expanded.count("\n", 0, match.start()) + 1,
+            expanded.count("\n", 0, template.start()) + 1,
             "ml.dbt_template",
             "Unsupported dbt template prevents SQL analysis",
         )

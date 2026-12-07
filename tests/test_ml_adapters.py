@@ -95,7 +95,12 @@ view = FeatureView(name="tier_view", source="billing.merchants", schema=[Field(n
     upstream = analyze_dbt(
         "SELECT tier FROM {{ source('billing', 'merchants') }}", "dbt/base.sql",
     )
-    downstream = analyze_dbt("SELECT tier FROM {{ ref('base') }}", "dbt/mart.sql")
+    downstream = analyze_dbt(
+        "-- {{ ref('fake_model') }}\nSELECT tier FROM {{ ref('base') }}", "dbt/mart.sql"
+    )
+    assert [
+        ref.symbol for ref in downstream.references if "dbt_ref" in ref.evidence[0].rule_id
+    ] == ["base"]
     config = analyze_config(
         "model_name: risk\nfeatures: [tier]\nfeature_view: tier_view\n", "risk.yaml",
     )
@@ -122,7 +127,7 @@ def test_snapshot_isolates_malformed_notebook_and_profiles_ml_families(repositor
         "training.ipynb": notebook('spark.sql("SELECT tier FROM billing.merchants")'),
         "broken.ipynb": "{",
         "risk.yaml": "model_name: risk\nfeatures: [tier]",
-        "ordinary.yaml": "features: [dark_mode]",
+        "ordinary.yaml": "build:\n  target: production\n  features: [minify, bundle]",
         "features.py": "from feast import FeatureView\nFeatureView(name='test', schema=[])",
         "dbt/base.sql": "SELECT tier FROM {{ source('billing', 'merchants') }}",
         "schema.sql": "CREATE TABLE billing.merchants(tier text, id int);",
@@ -152,3 +157,19 @@ def test_snapshot_isolates_malformed_notebook_and_profiles_ml_families(repositor
     consumers = {item.consumer_id for item in report.findings if item.target_id == target}
     assert any("notebook" in item for item in consumers)
     assert "ml://dbt-model/dbt%2Fbase.sql" in consumers
+
+
+def test_ml_sql_uses_active_import_scope():
+    result = analyze_python(
+        "import pandas as pd\n"
+        "def shadowed(pd):\n    return pd.read_sql('SELECT tier FROM billing.merchants', None)\n"
+        "def trusted():\n    return pd.read_sql('SELECT tier FROM billing.merchants', None)\n",
+        Path("features.py"),
+    )
+    linked = link_adapters([
+        result, analyze_postgres("CREATE TABLE billing.merchants(tier text)", "schema.sql"),
+    ])
+    assert {
+        edge.source_id for edge in linked.edges
+        if edge.source_id.startswith("py://") and edge.target_id.endswith("/column/tier")
+    } == {"py://features:trusted"}

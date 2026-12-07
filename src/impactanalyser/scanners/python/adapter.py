@@ -56,7 +56,7 @@ def _scope_nodes(scope: ast.AST) -> list[ast.AST]:
 
 def _bindings(
     scope: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-) -> tuple[dict[str, ast.expr], set[str]]:
+) -> tuple[dict[str, ast.expr], dict[str, int]]:
     counts: dict[str, int] = {}
 
     def record(name: str) -> None:
@@ -85,7 +85,7 @@ def _bindings(
         if value is not None and (_string(value) is not None or isinstance(value, ast.Call))
         and counts.get(name) == 1
     }
-    return bindings, set(counts)
+    return bindings, counts
 
 
 def analyze_python(source: str, path: Path, root: Path | None = None) -> AdapterResult:
@@ -105,8 +105,8 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
         )
         out.link(owner, identity, "defines", node.source_line or 1, "python.definition")
         scopes[(node.source_line, node.name)] = identity
-    global_bindings, _ = _bindings(tree)
-    pipeline_aliases = ml_aliases(tree)
+    global_bindings, global_names = _bindings(tree)
+    pipeline_aliases = ml_aliases(tree.body, global_names)
     observe_calls(tree, out, module, owner, scopes)
     orm_selects = {"sqlalchemy.select"}
     for stmt in tree.body:
@@ -133,24 +133,30 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
             _sql_reference(owner, literal, value, "python.sql_constant", out)
 
     names = orm_names(tree, _scope_nodes(tree), module, path.name == "__init__.py")
-    pending: list[tuple[ast.AST, str, dict[str, ast.expr], dict[str, str]]] = [
-        (tree, owner, global_bindings, names)
+    pending: list[tuple[ast.AST, str, dict[str, ast.expr], dict[str, str], dict[str, str]]] = [
+        (tree, owner, global_bindings, names, pipeline_aliases)
     ]
     wrapped_sql: set[int] = set()
     while pending:
-        node_ast, scope, bindings, names = pending.pop()
+        node_ast, scope, bindings, names, pipeline_aliases = pending.pop()
         outer_bindings = bindings
         outer_names = names
+        outer_pipeline_aliases = pipeline_aliases
         if isinstance(node_ast, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             scope = scopes.get((node_ast.lineno, node_ast.name), scope)
         if isinstance(node_ast, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             local, shadowed = _bindings(node_ast)
             bindings = {k: v for k, v in bindings.items() if k not in shadowed}
             names = {k: v for k, v in names.items() if k not in shadowed}
+            pipeline_aliases = {
+                name: target for name, target in pipeline_aliases.items() if name not in shadowed
+            }
+            pipeline_aliases.update(ml_aliases(node_ast.body, shadowed))
             bindings.update((k, v) for k, v in local.items() if k not in nonlocal_names)
         elif isinstance(node_ast, ast.Lambda):
             bindings = {}
             names = {}
+            pipeline_aliases = {}
         if isinstance(node_ast, ast.Import):
             for alias in node_ast.names:
                 out.reference(scope, alias.name, "module", node_ast.lineno, "python.import")
@@ -210,6 +216,10 @@ def analyze_python(source: str, path: Path, root: Path | None = None) -> Adapter
                 if isinstance(node_ast, ast.ClassDef)
                 and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
                 else names,
+                outer_pipeline_aliases
+                if isinstance(node_ast, ast.ClassDef)
+                and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                else pipeline_aliases,
             )
             for child in reversed(list(ast.iter_child_nodes(node_ast)))
         )

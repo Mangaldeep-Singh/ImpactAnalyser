@@ -42,7 +42,7 @@ def _role(file: str) -> str:
     return "training" if training and not serving else "serving" if serving and not training else ""
 
 
-def _stamps(source: str, lines: set[int]) -> dict[int, str]:
+def _stamps(source: str, lines: set[int]) -> dict[tuple[int, str], str]:
     """Capture static call/selection shape without depending on spelling of whitespace."""
     if not lines:
         return {}
@@ -54,10 +54,23 @@ def _stamps(source: str, lines: set[int]) -> dict[int, str]:
             if isinstance(node, (ast.Call, ast.Subscript, ast.Assign, ast.AnnAssign))
             and node.lineno in lines
         ]
-        by_line: dict[int, list[str]] = defaultdict(list)
+        by_line: dict[tuple[int, str], list[str]] = defaultdict(list)
         for node in statements:
-            value = node.slice if isinstance(node, ast.Subscript) else node
-            by_line[node.lineno].append(ast.dump(value))
+            if isinstance(node, ast.Subscript):
+                selection = node.slice
+                if (
+                    isinstance(node.value, ast.Attribute) and node.value.attr == "loc"
+                    and isinstance(selection, ast.Tuple) and len(selection.elts) == 2
+                ):
+                    selection = selection.elts[1]
+                by_line[node.lineno, "ml.selected_column"].append(ast.dump(selection))
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                by_line[node.lineno, "ml.feature_list"].append(ast.dump(node.value))
+            elif isinstance(node, ast.Call):
+                args = [value for value in node.args if not isinstance(value, ast.Name)]
+                by_line[node.lineno, "ml.preprocessing_call"].append(
+                    repr([ast.dump(value) for value in (*args, *node.keywords)])
+                )
         return {line: "|".join(sorted(nodes)) for line, nodes in by_line.items()}
     except (SyntaxError, RecursionError, ValueError):
         return {}
@@ -155,7 +168,7 @@ def _artifacts(
             (
                 kind,
                 symbol,
-                marks.get(evidence.line or 1, "") if evidence.file == file else "",
+                marks.get((evidence.line or 1, kind), "") if evidence.file == file else "",
             ): evidence
             for kind, symbol, evidence in items
         }
@@ -189,11 +202,20 @@ def _side_evidence(
 ) -> tuple[SourceFindingEvidence, SourceFindingEvidence]:
     old_only = before.facts.keys() - after.facts.keys()
     new_only = after.facts.keys() - before.facts.keys()
-    old_key = min(old_only or before.facts.keys(), default=None)
-    new_key = min(new_only or after.facts.keys(), default=None)
+    def select(artifact: _Artifact, changed: set[tuple[str, str, str]]) -> EvidenceRecord:
+        ordered = [*sorted(changed), *sorted(artifact.facts.keys() - changed)]
+        facts = [artifact.facts[key] for key in ordered]
+        return next(
+            (
+                item for item in facts
+                if item.file.partition("#cell-")[0] == artifact.node.source_file
+            ),
+            artifact.node.evidence[0],
+        )
+
     return (
-        _witness(before.facts[old_key] if old_key else before.node.evidence[0], "base", role),
-        _witness(after.facts[new_key] if new_key else after.node.evidence[0], "head", role),
+        _witness(select(before, old_only), "base", role),
+        _witness(select(after, new_only), "head", role),
     )
 
 
@@ -225,6 +247,17 @@ def detect_ml_skew(
             training_evidence[1],
             serving_evidence[1],
         ]
+        for file, role in ((training, "training"), (serving, "serving")):
+            observed: tuple[tuple[Side, _Artifact, _Artifact], ...] = (
+                ("base", old[file], new[file]),
+                ("head", new[file], old[file]),
+            )
+            for revision, current, other in observed:
+                evidence.extend(
+                    _witness(current.facts[key], revision, role)
+                    for key in sorted(current.facts.keys() - other.facts.keys())
+                    if key[0] == "ml.preprocessing_body"
+                )
         tar, src = (training, serving) if any(train_delta) else (serving, training)
         target = old[tar].node
         consumer = old[src].node

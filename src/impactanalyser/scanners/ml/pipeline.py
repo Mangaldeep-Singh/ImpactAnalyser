@@ -44,20 +44,23 @@ def canonical_name(node: ast.AST, aliases: dict[str, str]) -> str:
     return ".".join(part for part in (aliases.get(first, first), tail) if part)
 
 
-def ml_aliases(tree: ast.Module) -> dict[str, str]:
+def ml_aliases(body: list[ast.stmt], bindings: dict[str, int]) -> dict[str, str]:
     aliases = {}
-    for node in tree.body:
+    for node in body:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 aliases[alias.asname or alias.name.split(".")[0]] = alias.name
         elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
             for alias in node.names:
                 aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-    return aliases
+    return {name: target for name, target in aliases.items() if bindings.get(name) == 1}
 
 
 def sql_load(node: ast.Call, aliases: dict[str, str]) -> bool:
-    return canonical_name(node.func, aliases) in _LOADS
+    name = canonical_name(node.func, aliases)
+    return name == "spark.sql" or (
+        name in _LOADS and dotted(node.func).partition(".")[0] in aliases
+    )
 
 
 def _keyword(call: ast.Call, name: str) -> ast.expr | None:
@@ -199,6 +202,8 @@ def observe_pipeline(
                 out.reference(identity, name, "ml_column", node.lineno, "ml.list_column")
     if isinstance(node, ast.Call):
         name = canonical_name(node.func, aliases)
+        if dotted(node.func).partition(".")[0] not in aliases:
+            return
         if name in {"feast.FeatureView", "feast.feature_view.FeatureView"}:
             _feast(node, scope, out, aliases, bindings)
         if name in {

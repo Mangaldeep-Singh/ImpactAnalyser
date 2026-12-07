@@ -16,7 +16,8 @@ def test_feature_contract_change_across_training_and_serving(repository, tmp_pat
     source = 'def choose(df):\n    return df[["risk_tier", "exposure"]]\n'
     altered = source.replace('"risk_tier", ', "")
     (repo / "training.py").write_text(source, encoding="utf-8")
-    (repo / "serving.py").write_text(source, encoding="utf-8")
+    serving = source.replace("return df", "selected = df") + "    return selected\n"
+    (repo / "serving.py").write_text(serving, encoding="utf-8")
     (repo / "pipeline.yaml").write_text(
         "model_name: risk_score\nfeatures: [risk_tier, exposure]\n"
         "training_script: training.py\nserving_script: serving.py\n",
@@ -27,7 +28,9 @@ def test_feature_contract_change_across_training_and_serving(repository, tmp_pat
     base = git(repo, "rev-parse", "HEAD")
     (repo / "training.py").write_text(altered, encoding="utf-8")
     if coordinated:
-        (repo / "serving.py").write_text(altered, encoding="utf-8")
+        (repo / "serving.py").write_text(
+            serving.replace('"risk_tier", ', ""), encoding="utf-8"
+        )
     git(repo, "add", ".")
     git(repo, "commit", "-m", "feature contract change")
 
@@ -102,6 +105,9 @@ def test_preprocessing_helper_changes_invalidate_only_affected_contracts(reposit
     else:
         assert len(matches) == 1
         assert any(row.file == "preprocessing.py" and row.line == 1 for row in matches[0].evidence)
+        assert {(row.file, row.revision) for row in matches[0].evidence} >= {
+            ("serving.py", "base"), ("serving.py", "head"),
+        }
 
 
 def test_notebook_failure_stays_revision_tagged_and_legacy_report_round_trips(repository, tmp_path):
