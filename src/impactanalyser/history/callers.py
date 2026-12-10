@@ -32,19 +32,25 @@ def _canonical(node: DependencyNode) -> str:
     return str(node.metadata["canonical_id"])
 
 
+def _qualified_name(node: DependencyNode) -> str:
+    identity = unquote(_canonical(node).partition("://")[2])
+    return identity if node.metadata.get("java_callable") else identity.replace(":", ".", 1)
+
+
 def _select(nodes: tuple[DependencyNode, ...], symbol: str) -> DependencyNode:
     callables = [
         node for node in nodes
         if (node.id.startswith("py://") and node.node_type in {"function", "class"})
         or node.metadata.get("oracle_callable")
         or node.metadata.get("ecma_callable")
+        or node.metadata.get("java_callable")
     ]
     exact = [node for node in callables if symbol in {node.id, _canonical(node)}]
     if not exact:
         exact = [
             node for node in callables
             if not node.metadata.get("oracle_callable")
-            and symbol in {node.name, unquote(_canonical(node)[5:]).replace(":", ".", 1)}
+            and symbol in {node.name, _qualified_name(node)}
         ]
     if not exact:
         name = oracle_qualified_name(symbol)

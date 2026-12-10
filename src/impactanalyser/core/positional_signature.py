@@ -38,10 +38,91 @@ def positional_signatures(
     return PositionalSignature.model_validate(old), PositionalSignature.model_validate(new)
 
 
+_WIDENS = {
+    "byte": ("short", "int", "long", "float", "double"),
+    "short": ("int", "long", "float", "double"),
+    "char": ("int", "long", "float", "double"),
+    "int": ("long", "float", "double"),
+    "long": ("float", "double"),
+    "float": ("double",),
+    "double": (),
+    "boolean": (),
+}
+_BOXED = dict(
+    zip(
+        ("byte", "short", "char", "int", "long", "float", "double", "boolean"),
+        ("Byte", "Short", "Character", "Integer", "Long", "Float", "Double", "Boolean"),
+        strict=True,
+    )
+)
+
+
+def _java_conversion(argument: str | None, parameter: str | None) -> int | None:
+    if not argument or not parameter:
+        return 3
+    if argument == parameter:
+        return 0
+    if argument == "null":
+        return None if parameter in _WIDENS else 3
+    if argument in _WIDENS and parameter in _WIDENS:
+        return 1 if parameter in _WIDENS[argument] else None
+    if argument in _BOXED:
+        if parameter in {f"java.lang.{_BOXED[argument]}", "java.lang.Object"}:
+            return 2
+        if argument not in {"boolean", "char"} and parameter == "java.lang.Number":
+            return 2
+        return None if parameter in {f"java.lang.{name}" for name in _BOXED.values()} else 3
+    if parameter in _WIDENS:
+        boxed = next((key for key, name in _BOXED.items() if argument == f"java.lang.{name}"), "")
+        return 2 if boxed and (boxed == parameter or parameter in _WIDENS[boxed]) else None
+    if parameter == "java.lang.Object":
+        return 1
+    final_types = {"java.lang.String", *(f"java.lang.{name}" for name in _BOXED.values())}
+    if {argument, parameter} <= final_types:
+        return None
+    return 3  # Inheritance and generic bounds need a compiler or classpath.
+
+
+def java_call_rank(signature: PositionalSignature, shape: dict[str, object]) -> int | None:
+    count = shape.get("positional_count")
+    if not isinstance(count, int):
+        return 3
+    minimum, maximum = signature.bounds()
+    if count < minimum or (maximum is not None and count > maximum):
+        return None
+    types = shape.get("argument_types")
+    if not isinstance(types, list) or len(types) != count:
+        return 3
+    ranks = []
+    for index, argument in enumerate(types):
+        parameter = signature.parameters[min(index, len(signature.parameters) - 1)]
+        rank = _java_conversion(argument, parameter.type)
+        if rank is None and parameter.rest:
+            rank = _java_conversion(argument, (parameter.type or "") + "[]")
+        if rank is None:
+            return None
+        ranks.append(rank)
+    return max(ranks, default=0) + (
+        4 if signature.parameters and signature.parameters[-1].rest else 0
+    )
+
+
 def positional_impact(
     signatures: tuple[PositionalSignature, PositionalSignature], edge: DependencyEdge
 ) -> Certainty | None:
     before, after = signatures
+    if edge.metadata.get("java_dispatch"):
+        shape = edge.metadata.get("call_shape", {})
+        old_rank, new_rank = java_call_rank(before, shape), java_call_rank(after, shape)
+        if old_rank is None or new_rank is not None and new_rank % 4 < 3:
+            return None
+        if before.bounds() != after.bounds() or (
+            [p.type for p in before.parameters] != [p.type for p in after.parameters]
+        ):
+            return (
+                Certainty.CONFIRMED if new_rank is None and old_rank % 4 < 3 else Certainty.INFERRED
+            )
+        return None
     old_min, old_max = before.bounds()
     new_min, new_max = after.bounds()
     narrowed = new_min > old_min or (new_max is not None and (old_max is None or new_max < old_max))

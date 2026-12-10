@@ -89,7 +89,7 @@ _LANGUAGES = (
         frozenset({".js", ".jsx", ".mjs", ".cjs"}),
         "File suffix",
     ),
-    Language("java", "Java", "backend", frozenset({".java"}), "File suffix", False),
+    Language("java", "Java", "backend", frozenset({".java"}), "File suffix"),
     Language("go", "Go", "backend", frozenset({".go"}), "File suffix", False),
     Language("rust", "Rust", "backend", frozenset({".rs"}), "File suffix", False),
     Language(
@@ -169,7 +169,7 @@ def _is_openapi(source: str, path: Path) -> bool:
 def classify_source(name: str, source: str, context: dict[str, str]) -> SourceFamily | None:
     path = Path(name)
     suffix = path.suffix.lower()
-    for code_family in ("typescript", "javascript"):
+    for code_family in ("typescript", "javascript", "java"):
         if suffix in REGISTRY[code_family].suffixes:
             return SourceFamily(code_family)
     framework = migration(path, source)

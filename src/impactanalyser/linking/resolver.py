@@ -22,6 +22,7 @@ from impactanalyser.core.models import (
     SymbolReference,
     UnknownBoundary,
 )
+from impactanalyser.core.positional_signature import PositionalSignature, java_call_rank
 from impactanalyser.core.sql_access import DML, READ, mutation
 from impactanalyser.core.sql_source import (
     SQL_DIALECTS,
@@ -451,6 +452,9 @@ def _ecma_candidates(index: _Index, ref: SymbolReference, kind: str) -> list[Dep
                 operations.append(operation)
         exact = [item for item in operations if _canonical(item).partition(":")[2] == path]
         operations = exact or operations
+        documented = [item for item in operations if item.evidence[0].adapter == "openapi"]
+        if documented and len({_canonical(item) for item in operations}) == 1:
+            operations = documented
         if kind == "ecma_operation":
             return _project(operations, ref.evidence[0].file)
         properties: dict[str, DependencyNode] = {}
@@ -475,7 +479,29 @@ def _candidates(
     kind = ref.expected_types[0] if ref.expected_types else ""
     if kind.startswith("ecma_"):
         return _ecma_candidates(index, ref, kind)
-    if rule in {"ecma.orm_table", "ecma.orm_column"}:
+    if kind == "java_type":
+        return [node for node in index.ids.get(ref.symbol, []) if node.metadata.get("java_type")]
+    if kind == "java_callable":
+        owner, _, method = ref.symbol.removeprefix("java://").partition("#")
+        matches = _project([
+            node for node in index.names.get(unquote(method), [])
+            if node.metadata.get("java_callable")
+            and node.metadata.get("java_owner") == unquote(owner)
+        ], evidence.file)
+        if len(matches) <= 1:
+            return matches
+        ranked = [
+            (rank, node) for node in matches
+            if (rank := java_call_rank(
+                PositionalSignature.model_validate(node.metadata["positional_signature"]),
+                ref.metadata.get("call_shape", {}),
+            )) is not None
+        ]
+        if not ranked:
+            return matches
+        best = min(rank for rank, _ in ranked)
+        return [node for rank, node in ranked if rank == best]
+    if rule in {"ecma.orm_table", "ecma.orm_column", "java.orm_table", "java.orm_column"}:
         return [
             n for dialect in _SQL_BY_SCHEME for n in _qualified(index, ref.symbol, kind, dialect)
         ]
@@ -641,9 +667,11 @@ def _resolve(
 ) -> None:
     candidates = _candidates(index, ref, peers, remote)
     kind = ref.expected_types[0] if ref.expected_types else ""
-    is_call = kind in {"python_callable", "oracle_callable", "ecma_callable"}
+    is_call = kind in {"python_callable", "oracle_callable", "ecma_callable", "java_callable"}
     duplicate = is_call and len(candidates) == 1 and len(candidates[0].evidence) > 1
     if len(candidates) != 1 or duplicate or (not is_call and candidates[0].id == ref.source_id):
+        if not candidates and kind == "java_type":
+            return  # The explicit import is outside the scanned repository.
         if not candidates and kind == "ecma_callable" and not ref.metadata.get("module_path"):
             return
         if (
@@ -667,14 +695,19 @@ def _resolve(
             )
         )
         return
+    certainty = ref.certainty
+    if kind == "java_callable" and candidates[0].metadata.get("java_virtual_dispatch"):
+        certainty = Certainty.INFERRED
     edges.append(
         DependencyEdge(
             source_id=ref.source_id,
             target_id=candidates[0].id,
             relationship="calls" if is_call else "references",
-            certainty=ref.certainty,
-            confidence=ref.confidence,
-            evidence=ref.evidence,
+            certainty=certainty,
+            confidence=min(ref.confidence, 0.5) if certainty != ref.certainty else ref.confidence,
+            evidence=[
+                evidence.model_copy(update={"certainty": certainty}) for evidence in ref.evidence
+            ],
             metadata=ref.metadata,
         )
     )
@@ -714,6 +747,18 @@ def link_adapters(results: Iterable[AdapterResult]) -> LinkedSnapshot:
             refs.append((ref_scoped, groups[ref.source_id], remote))
     index = _Index(nodes)
     diagnostics: list[LinkDiagnostic] = []
+    for operation in index.operations:
+        if not operation.metadata.get("java_provider"):
+            continue
+        operations = index.ids[_canonical(operation)]
+        documented = [item for item in operations if item.evidence[0].adapter == "openapi"]
+        providers = [item for item in operations if item.metadata.get("java_provider")]
+        if len(documented) == len(providers) == 1:
+            edges.append(DependencyEdge(
+                source_id=documented[0].id, target_id=operation.id,
+                relationship="implemented_by", certainty=Certainty.CONFIRMED,
+                confidence=1, evidence=operation.evidence,
+            ))
     for ref, peers, remote in refs:
         if ref.expected_types == ["orm_access"]:
             resolved = _orm_refs(index, ref)

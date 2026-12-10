@@ -107,6 +107,20 @@ def python_symbol_id(module: str, qualified_name: str) -> str:
     return f"py://{_segment(module)}:{_segment(qualified_name)}"
 
 
+def java_symbol_id(
+    owner: str, method: str | None = None, descriptor: tuple[str, ...] | None = None,
+) -> str:
+    identity = f"java://{_segment(owner)}"
+    if method is None:
+        return identity
+    signature = (
+        "(" + ",".join(_segment(part) for part in descriptor) + ")"
+        if descriptor is not None
+        else ""
+    )
+    return f"{identity}#{_segment(method)}{signature}"
+
+
 def ecmascript_symbol_id(language: str, module: str, qualified_name: str) -> str:
     scheme = "ts" if language == "typescript" else "js"
     return f"{scheme}://{_segment(module)}:{_segment(qualified_name)}"

@@ -50,6 +50,7 @@ _TARGET_TYPES = {"table", "column", "view", "operation", "endpoint", "api_proper
 def _callable(node: DependencyNode) -> bool:
     return (node.node_type == "function" and node.id.startswith("py://")) or bool(
         node.metadata.get("oracle_callable") or node.metadata.get("ecma_callable")
+        or node.metadata.get("java_callable")
     )
 
 
@@ -185,6 +186,35 @@ def _edge_key(edge: DependencyEdge) -> tuple[str, str, str]:
     return edge.source_id, edge.target_id, edge.relationship
 
 
+def _java_overload_aliases(
+    before: dict[str, DependencyNode],
+    after: dict[str, DependencyNode],
+    renames: dict[str, str],
+) -> dict[str, str]:
+    """Match unchanged descriptors when a method gains or loses overloads."""
+    old: dict[tuple[object, ...], list[str]] = defaultdict(list)
+    new: dict[tuple[object, ...], list[str]] = defaultdict(list)
+    for nodes, index, paths in ((before, old, renames), (after, new, {})):
+        for node in nodes.values():
+            if node.metadata.get("java_callable") and len(node.evidence) == 1:
+                descriptor = (
+                    paths.get(node.source_file, node.source_file),
+                    node.metadata["java_owner"],
+                    node.name,
+                    tuple(node.metadata["java_descriptor"]),
+                )
+                index[descriptor].append(node.id)
+    return {
+        new_ids[0]: old_ids[0]
+        for descriptor, new_ids in new.items()
+        if len(new_ids) == 1
+        and len(old_ids := old.get(descriptor, [])) == 1
+        and new_ids[0] != old_ids[0]
+        and new_ids[0] not in before
+        and old_ids[0] not in after
+    }
+
+
 def compare_sources(
     base: SourceSnapshot,
     head: SourceSnapshot,
@@ -194,6 +224,8 @@ def compare_sources(
 ) -> tuple[list[dict[str, object]], list[Diagnostic]]:
     renames = renames or {}
     before, after = _definitions(base), _definitions(head)
+    java_aliases = _java_overload_aliases(before, after, renames)
+    after = {java_aliases.get(identity, identity): node for identity, node in after.items()}
     present = {n.metadata["canonical_id"] for n in after.values()}
     base_contracts, head_contracts = _signatures(base), _signatures(head)
     explained: set[tuple[str, int | None]] = set()
@@ -203,7 +235,7 @@ def compare_sources(
     unreadable_files = {d.file for d in head.diagnostics} | {
         b.evidence[0].file
         for b in head.linked.boundaries
-        if b.evidence[0].rule_id in {"python.syntax", "ecma.syntax"}
+        if b.evidence[0].rule_id in {"python.syntax", "ecma.syntax", "java.syntax"}
     }
     changes = {}
     signature_changes: dict[
@@ -274,7 +306,8 @@ def compare_sources(
     }
     ghost_ids = {n.id for n in ghosts}
     head_ids = {
-        n.id: base_ids.get((str(n.metadata["canonical_id"]), n.source_file))
+        n.id: java_aliases.get(n.id)
+        or base_ids.get((str(n.metadata["canonical_id"]), n.source_file))
         if n.id not in ghost_ids
         else n.id
         for n in replay.nodes
@@ -516,6 +549,7 @@ def compare_sources(
     for key, signature_pair in sorted(signature_changes.items()):
         finding_kind = {
             "ts": "typescript_signature_break", "js": "javascript_signature_break",
+            "java": "java_signature_break",
         }.get(key.partition("://")[0], "python_signature_break")
         first_hop = partial(assess, signature_pair)
         paths = {
