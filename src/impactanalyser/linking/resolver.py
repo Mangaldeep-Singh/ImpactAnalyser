@@ -80,6 +80,7 @@ class _Index:
         self.names: dict[str, list[DependencyNode]] = defaultdict(list)
         self.files: dict[str, list[DependencyNode]] = defaultdict(list)
         self.ids: dict[str, list[DependencyNode]] = defaultdict(list)
+        self.operations: list[DependencyNode] = []
         self.python: dict[str, list[DependencyNode]] = defaultdict(list)
         self.oracle_callables: dict[tuple[str, ...], list[DependencyNode]] = defaultdict(list)
         self.oracle_packages: set[tuple[str, ...]] = set()
@@ -92,6 +93,8 @@ class _Index:
                 self.sql_schemes.add(canonical.partition("://")[0])
             self.names[n.name].append(n)
             self.files[n.source_file].append(n)
+            if n.node_type == "operation" and canonical.startswith("api://"):
+                self.operations.append(n)
             if canonical.startswith("py://") and n.node_type in {"module", "class", "function"}:
                 module, _, name = unquote(canonical[5:]).partition(":")
                 self.python_roots.add(module.split(".")[0])
@@ -405,12 +408,77 @@ def _ml_candidates(
     )
 
 
+def _ecma_candidates(index: _Index, ref: SymbolReference, kind: str) -> list[DependencyNode]:
+    if kind in {"ecma_callable", "ecma_import"}:
+        path = ref.metadata.get("module_path")
+        if not path:
+            return [
+                item for item in index.ids.get(ref.symbol, []) if item.metadata.get("ecma_callable")
+            ]
+        extensions = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+        candidates = index.files.get(path, [])
+        if not candidates:
+            stem = str(PurePosixPath(path).with_suffix("")) if path.endswith(extensions) else path
+            candidates = [
+                item
+                for filename in (stem + ext for ext in extensions)
+                for item in index.files.get(filename, [])
+            ]
+        if not candidates and not path.endswith(extensions):
+            candidates = [
+                item for ext in extensions for item in index.files.get(path + "/index" + ext, [])
+            ]
+        return [
+            item for item in candidates
+            if (
+                item.node_type == "module" and ref.symbol == "*" and kind == "ecma_import"
+                or item.metadata.get("ecma_callable")
+                and ref.symbol in item.metadata.get("exports", ())
+            )
+        ]
+    if kind in {"ecma_operation", "ecma_response_property"}:
+        method = ref.metadata.get("method")
+        path = ref.metadata.get("path", ref.symbol)
+        path_parts = path.split("/")
+        operations = []
+        for operation in index.operations:
+            verb, _, route = _canonical(operation)[6:].partition(":")
+            route_parts = route.split("/")
+            if verb == method and len(route_parts) == len(path_parts) and all(
+                actual == expected or expected.startswith("{") and expected.endswith("}")
+                for actual, expected in zip(path_parts, route_parts, strict=True)
+            ):
+                operations.append(operation)
+        exact = [item for item in operations if _canonical(item).partition(":")[2] == path]
+        operations = exact or operations
+        if kind == "ecma_operation":
+            return _project(operations, ref.evidence[0].file)
+        properties: dict[str, DependencyNode] = {}
+        for operation in operations:
+            for schema in operation.metadata.get("response_schemas", ()):
+                name = schema.replace("~1", "/").replace("~0", "~")
+                prop = quote(ref.symbol, safe="")
+                identity = f"api://schema/{quote(name, safe='')}/property/{prop}"
+                properties.update(
+                    (item.id, item) for item in index.ids.get(identity, [])
+                    if item.source_file == operation.source_file
+                )
+        return list(properties.values())
+    return []
+
+
 def _candidates(
     index: _Index, ref: SymbolReference, peers: list[SymbolReference], remote: bool
 ) -> list[DependencyNode]:
     evidence = ref.evidence[0]
     rule = evidence.rule_id
     kind = ref.expected_types[0] if ref.expected_types else ""
+    if kind.startswith("ecma_"):
+        return _ecma_candidates(index, ref, kind)
+    if rule in {"ecma.orm_table", "ecma.orm_column"}:
+        return [
+            n for dialect in _SQL_BY_SCHEME for n in _qualified(index, ref.symbol, kind, dialect)
+        ]
     if kind.startswith("ml_"):
         return _ml_candidates(index, ref, kind, peers)
     if rule == "ml.database_source":
@@ -573,9 +641,11 @@ def _resolve(
 ) -> None:
     candidates = _candidates(index, ref, peers, remote)
     kind = ref.expected_types[0] if ref.expected_types else ""
-    is_call = kind in {"python_callable", "oracle_callable"}
+    is_call = kind in {"python_callable", "oracle_callable", "ecma_callable"}
     duplicate = is_call and len(candidates) == 1 and len(candidates[0].evidence) > 1
     if len(candidates) != 1 or duplicate or (not is_call and candidates[0].id == ref.source_id):
+        if not candidates and kind == "ecma_callable" and not ref.metadata.get("module_path"):
+            return
         if (
             not candidates
             and ref.evidence[0].rule_id in {"python.import", "python.from_import", "python.call"}

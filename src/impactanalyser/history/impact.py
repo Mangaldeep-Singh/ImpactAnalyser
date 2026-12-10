@@ -20,6 +20,11 @@ from impactanalyser.core.identifiers import (
     postgres_object_id,
 )
 from impactanalyser.core.models import AdapterResult, Certainty, DependencyEdge, DependencyNode
+from impactanalyser.core.positional_signature import (
+    PositionalSignature,
+    positional_impact,
+    positional_signatures,
+)
 from impactanalyser.core.python_signature import (
     PythonSignature,
     signature_impact,
@@ -39,12 +44,12 @@ from impactanalyser.history.snapshot import SourceSnapshot
 from impactanalyser.history.write_read import write_read_paths
 from impactanalyser.linking.resolver import link_adapters
 
-_TARGET_TYPES = {"table", "column", "view", "operation", "endpoint"}
+_TARGET_TYPES = {"table", "column", "view", "operation", "endpoint", "api_property"}
 
 
 def _callable(node: DependencyNode) -> bool:
     return (node.node_type == "function" and node.id.startswith("py://")) or bool(
-        node.metadata.get("oracle_callable")
+        node.metadata.get("oracle_callable") or node.metadata.get("ecma_callable")
     )
 
 
@@ -198,10 +203,13 @@ def compare_sources(
     unreadable_files = {d.file for d in head.diagnostics} | {
         b.evidence[0].file
         for b in head.linked.boundaries
-        if b.evidence[0].rule_id == "python.syntax"
+        if b.evidence[0].rule_id in {"python.syntax", "ecma.syntax"}
     }
     changes = {}
-    signature_changes: dict[str, tuple[PythonSignature, PythonSignature]] = {}
+    signature_changes: dict[
+        str,
+        tuple[PythonSignature, PythonSignature] | tuple[PositionalSignature, PositionalSignature],
+    ] = {}
     for key, node in before.items():
         blocked = unreadable_files if _callable(node) else incomplete_files
         if renames.get(node.source_file, node.source_file) in blocked:
@@ -215,6 +223,8 @@ def compare_sources(
                 updated_signature = source_signatures(node, after[key])
                 if updated_signature:
                     signature_changes[key] = updated_signature
+                elif positional := positional_signatures(node, after[key]):
+                    signature_changes[key] = positional
             old_body = node.metadata.get("body_digest")
             new_body = after[key].metadata.get("body_digest")
             if _callable(node) and old_body and new_body and old_body != new_body:
@@ -491,11 +501,22 @@ def compare_sources(
             )
 
     def assess(
-        signatures: tuple[PythonSignature, PythonSignature], edge: DependencyEdge
+        signatures: tuple[PythonSignature, PythonSignature]
+        | tuple[PositionalSignature, PositionalSignature],
+        edge: DependencyEdge,
     ) -> Certainty | None:
-        return signature_impact(signatures, witnesses[edge.model_dump_json()][1])
+        first, second = signatures
+        observed = witnesses[edge.model_dump_json()][1]
+        if isinstance(first, PositionalSignature) and isinstance(second, PositionalSignature):
+            return positional_impact((first, second), observed)
+        if isinstance(first, PythonSignature) and isinstance(second, PythonSignature):
+            return signature_impact((first, second), observed)
+        return None
 
     for key, signature_pair in sorted(signature_changes.items()):
+        finding_kind = {
+            "ts": "typescript_signature_break", "js": "javascript_signature_break",
+        }.get(key.partition("://")[0], "python_signature_break")
         first_hop = partial(assess, signature_pair)
         paths = {
             **import_paths[key],
@@ -529,8 +550,8 @@ def compare_sources(
             confidence = path_confidence(list(path))
             findings.append(
                 dict(
-                    rule_id="PYTHON_SIGNATURE_BREAK",
-                    finding_kind="python_signature_break",
+                    rule_id=finding_kind.upper(),
+                    finding_kind=finding_kind,
                     target_id=key,
                     consumer_id=consumer,
                     certainty=certainty,

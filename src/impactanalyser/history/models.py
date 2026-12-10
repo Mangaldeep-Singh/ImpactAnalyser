@@ -97,6 +97,8 @@ FindingKind = Literal[
     "behavioral_body_change",
     "behavioral_write_to_read",
     "python_signature_break",
+    "typescript_signature_break",
+    "javascript_signature_break",
     "ml_training_serving_skew",
 ]
 

@@ -65,6 +65,7 @@ def analyze_openapi(source: str, file: str) -> AdapterResult:
                 "operation",
                 line,
                 "openapi.operation",
+                response_schemas=_response_schemas(operation),
             )
             _references(out, owner, operation)
     for name, schema in schemas.items():
@@ -97,6 +98,18 @@ def _items(node: yaml.Node | None) -> dict[str, yaml.Node]:
     if not isinstance(node, yaml.MappingNode):
         return {}
     return {key.value: value for key, value in node.value if isinstance(key, yaml.ScalarNode)}
+
+
+def _response_schemas(operation: yaml.MappingNode) -> list[str]:
+    schemas = set()
+    for status, response in _items(_items(operation).get("responses")).items():
+        if not re.fullmatch(r"2[0-9X]{2}", status):
+            continue
+        for media in _items(_items(response).get("content")).values():
+            ref = _items(_items(media).get("schema")).get("$ref")
+            if isinstance(ref, yaml.ScalarNode) and ref.value.startswith("#/components/schemas/"):
+                schemas.add(ref.value.removeprefix("#/components/schemas/"))
+    return sorted(schemas)
 
 
 def _references(

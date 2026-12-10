@@ -21,6 +21,7 @@ from impactanalyser.languages.registry import (
     validate_languages,
 )
 from impactanalyser.linking.resolver import LinkedSnapshot, link_adapters
+from impactanalyser.scanners.ecmascript import analyze_ecmascript
 from impactanalyser.scanners.migration.adapter import analyze_migration
 from impactanalyser.scanners.ml.artifacts import analyze_config, analyze_dbt, analyze_notebook
 from impactanalyser.scanners.openapi.adapter import analyze_openapi
@@ -54,6 +55,8 @@ def _analyze(
         )
     if family.key in {"python", "feature_store"}:
         return analyze_python(source, Path(name))
+    if family.key in {"typescript", "javascript"}:
+        return analyze_ecmascript(source, name)
     if family.key == "notebook":
         return analyze_notebook(source, name)
     if family.key == "dbt":

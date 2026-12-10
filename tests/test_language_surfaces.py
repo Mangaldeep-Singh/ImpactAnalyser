@@ -47,11 +47,9 @@ def test_profile_route_reports_families_and_rejects_invalid_inputs(ml_repository
     profile = result.json()
     assert profile["commit_sha"] == git(ml_repository, "rev-parse", "HEAD")
     assert [(row["key"], row["file_count"]) for row in profile["supported_languages"]] == [
-        ("python", 2), ("notebook", 1), ("ml_config", 1),
+        ("python", 2), ("notebook", 1), ("ml_config", 1), ("typescript", 1),
     ]
-    assert [(row["key"], row["file_count"]) for row in profile["unsupported_languages"]] == [
-        ("typescript", 1),
-    ]
+    assert not profile["unsupported_languages"]
     before = client.post(endpoint, json={**body, "ref": "base"})
     assert before.status_code == 200
     assert not before.json()["supported_languages"]
@@ -75,9 +73,10 @@ def test_dashboard_profiles_and_inspects_ml_skew(ml_repository, tmp_path, monkey
     ui.run()
     assert not ui.exception and not ui.error
     languages = next(field for field in ui.multiselect if field.label == "Languages to analyze")
-    assert set(languages.options) == {"Python (2)", "Jupyter Notebook (1)", "ML Config (1)"}
-    assert set(languages.value) == {"python", "notebook", "ml_config"}
-    assert any("TypeScript (1)" in item.value for item in ui.caption)
+    assert set(languages.options) == {
+        "Python (2)", "Jupyter Notebook (1)", "ML Config (1)", "TypeScript (1)",
+    }
+    assert set(languages.value) == {"python", "notebook", "ml_config", "typescript"}
     next(button for button in ui.button if button.label == "Run comparison").click().run()
     assert not ui.exception and not ui.error
     assert not any(

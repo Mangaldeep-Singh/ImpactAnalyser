@@ -35,9 +35,8 @@ def test_profile_cli_uses_committed_ref_and_detects_unsupported(repository):
     assert result["commit_sha"] == git(repo, "rev-parse", "HEAD")
     assert {
         (item["key"], item["file_count"], item["layer"]) for item in result["supported_languages"]
-    } == {("python", 1, "backend"), ("postgresql", 1, "database")}
+    } == {("python", 1, "backend"), ("postgresql", 1, "database"), ("typescript", 1, "frontend")}
     assert {(item["key"], item["file_count"]) for item in result["unsupported_languages"]} == {
-        ("typescript", 1),
         ("shell", 1),
     }
     assert not profile(base)["supported_languages"]
@@ -86,7 +85,7 @@ def test_compare_language_filter_is_partial_and_cli_matches_api(repository, tmp_
     assert cli.exit_code == 0, cli.output
     assert json.loads(cli.output)["diagnostics"] == report["diagnostics"]
     assert (
-        client.post("/v1/compare", json={**params, "languages": ["typescript"]}).status_code == 422
+        client.post("/v1/compare", json={**params, "languages": ["go"]}).status_code == 422
     )
 
     empty = client.post("/v1/compare", json={**params, "languages": []})
@@ -98,7 +97,7 @@ def test_compare_language_filter_is_partial_and_cli_matches_api(repository, tmp_
     }
     invalid = CliRunner().invoke(
         app,
-        ["history", "compare", "main", "--repo", str(repo), "--languages", "typescript"],
+        ["history", "compare", "main", "--repo", str(repo), "--languages", "go"],
     )
     assert invalid.exit_code == 2
     assert "Unsupported language filter" in invalid.output

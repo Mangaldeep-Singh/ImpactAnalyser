@@ -37,6 +37,7 @@ def _select(nodes: tuple[DependencyNode, ...], symbol: str) -> DependencyNode:
         node for node in nodes
         if (node.id.startswith("py://") and node.node_type in {"function", "class"})
         or node.metadata.get("oracle_callable")
+        or node.metadata.get("ecma_callable")
     ]
     exact = [node for node in callables if symbol in {node.id, _canonical(node)}]
     if not exact:

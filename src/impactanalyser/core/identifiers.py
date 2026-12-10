@@ -107,6 +107,11 @@ def python_symbol_id(module: str, qualified_name: str) -> str:
     return f"py://{_segment(module)}:{_segment(qualified_name)}"
 
 
+def ecmascript_symbol_id(language: str, module: str, qualified_name: str) -> str:
+    scheme = "ts" if language == "typescript" else "js"
+    return f"{scheme}://{_segment(module)}:{_segment(qualified_name)}"
+
+
 def api_operation_id(method: str, path: str) -> str:
     return f"api://{_segment(method.upper())}:{path}"
 

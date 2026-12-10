@@ -14,7 +14,7 @@ from impactanalyser.history.models import HistoryRecord
 from impactanalyser.inventory import EXCLUDED, migration
 from impactanalyser.scanners.ml.detection import ml_family
 
-Layer = Literal["database", "backend", "api", "ml"]
+Layer = Literal["database", "backend", "frontend", "api", "ml"]
 TreeEntry = tuple[str, str, str, int]
 MAX_SOURCE_BYTES = 2_000_000
 MAX_REVISION_BYTES = 32_000_000
@@ -78,18 +78,16 @@ _LANGUAGES = (
     Language(
         "typescript",
         "TypeScript",
-        "backend",
+        "frontend",
         frozenset({".ts", ".tsx", ".mts", ".cts"}),
         "File suffix",
-        False,
     ),
     Language(
         "javascript",
         "JavaScript",
-        "backend",
+        "frontend",
         frozenset({".js", ".jsx", ".mjs", ".cjs"}),
         "File suffix",
-        False,
     ),
     Language("java", "Java", "backend", frozenset({".java"}), "File suffix", False),
     Language("go", "Go", "backend", frozenset({".go"}), "File suffix", False),
@@ -171,6 +169,9 @@ def _is_openapi(source: str, path: Path) -> bool:
 def classify_source(name: str, source: str, context: dict[str, str]) -> SourceFamily | None:
     path = Path(name)
     suffix = path.suffix.lower()
+    for code_family in ("typescript", "javascript"):
+        if suffix in REGISTRY[code_family].suffixes:
+            return SourceFamily(code_family)
     framework = migration(path, source)
     dialect = (
         source_dialect(name, source, context, framework)
