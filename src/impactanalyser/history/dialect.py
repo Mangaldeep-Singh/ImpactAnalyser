@@ -11,31 +11,70 @@ _ORACLE = re.compile(
     re.I,
 )
 _POSTGRES = re.compile(r"\b(?:TIMESTAMPTZ|JSONB)\b|\bCREATE\s+SCHEMA\b", re.I)
-_URL = re.compile(r"^\s*sqlalchemy\.url\s*=\s*(postgresql|oracle)(?=[:+])", re.I | re.M)
-_DBMS = re.compile(r"^\s*--\s*changeset\b[^\n]*\bdbms:(postgresql|oracle)\b", re.I | re.M)
+_MYSQL = re.compile(
+    r"\b(?:AUTO_INCREMENT|MODIFY\s+COLUMN|ENGINE\s*=\s*InnoDB)\b"
+    r"|\bPREPARE\s+\w+\s+FROM\s+@",
+    re.I,
+)
+_TSQL = re.compile(
+    r"\b(?:IDENTITY\s*\(|EXEC(?:UTE)?[ \t]+(?:\w+\.)?sp_executesql\b|EXEC\s*\(@)"
+    r"|^[ \t]*GO(?:[ \t]+\d+)?[ \t]*(?:--.*)?$",
+    re.I | re.M,
+)
+_LABELS = {
+    "postgresql": "postgres",
+    "postgres": "postgres",
+    "oracle": "oracle",
+    "mysql": "mysql",
+    "tsql": "tsql",
+    "sqlserver": "tsql",
+    "mssql": "tsql",
+}
+_URL = re.compile(
+    r"^\s*sqlalchemy\.url\s*=\s*(postgresql|oracle|mysql|mssql)(?=[:+])",
+    re.I | re.M,
+)
+_DBMS = re.compile(
+    r"^\s*--\s*changeset\b[^\n]*\bdbms:(postgresql|oracle|mysql|mssql|sqlserver|tsql)\b",
+    re.I | re.M,
+)
 
 
-def source_dialect(name: str, source: str, sources: dict[str, str], framework: str | None) -> str:
-    path = PurePosixPath(name)
-    explicit = {"oracle", "postgres"}.intersection(p.lower() for p in path.parts[:-1])
-    markers = set(explicit)
-    if path.suffix.lower() == ".sql":
-        masked = _mask(source, quotes=True)
+def _sql_markers(source: str) -> set[str]:
+    masked = _mask(source, quotes=True)
+    markers = set()
+    backtick_name = re.search(r"\b(?:FROM|JOIN|INTO|TABLE|UPDATE)\s+\x60", masked, re.I)
+    if _MYSQL.search(masked) or backtick_name:
+        markers.add("mysql")
+    if _TSQL.search(masked) or re.search(r"\[[^\]\n]+\]\s*\.\s*\[", masked):
+        markers.add("tsql")
+    if not markers and re.search(r"\bNVARCHAR\s*\(", masked, re.I):
+        markers.add("tsql")
+    if not markers:
         if _ORACLE.search(masked):
             markers.add("oracle")
         if _POSTGRES.search(masked):
             markers.add("postgres")
-        for match in _DBMS.finditer(source):
-            value = match[1].lower()
-            markers.add("postgres" if value == "postgresql" else value)
+    return markers
+
+
+def source_dialect(name: str, source: str, sources: dict[str, str], framework: str | None) -> str:
+    path = PurePosixPath(name)
+    explicit = {_LABELS[p.lower()] for p in path.parts[:-1] if p.lower() in _LABELS}
+    markers = set(explicit)
+    if path.suffix.lower() == ".sql":
+        masked = _mask(source, quotes=True)
+        declared = {_LABELS[match[1].lower()] for match in _DBMS.finditer(source)}
+        inferred = declared or _sql_markers(source)
+        if inferred == {"postgres"} and explicit.intersection({"mysql", "tsql"}):
+            if not re.search(r"\b(?:TIMESTAMPTZ|JSONB)\b", masked, re.I):
+                inferred = set()  # CREATE SCHEMA alone is common to the three dialects.
+        markers.update(inferred)
     if framework == "alembic":
         for parent in path.parents:
             config = sources.get((parent / "alembic.ini").as_posix())
             if config is not None:
-                markers.update(
-                    "postgres" if value.lower() == "postgresql" else "oracle"
-                    for value in _URL.findall(config)
-                )
+                markers.update(_LABELS[value.lower()] for value in _URL.findall(config))
                 break
     # Sibling PL/SQL establishes Oracle context at the nearest shared application root.
     ancestor = next(
@@ -46,9 +85,14 @@ def source_dialect(name: str, source: str, sources: dict[str, str], framework: s
         ),
         path.parent,
     )
-    if ancestor.parts and any(
-        candidate.is_relative_to(ancestor) and candidate.suffix.lower() in {".pks", ".pkb", ".pls"}
-        for candidate in map(PurePosixPath, sources)
+    if (
+        not markers.intersection({"mysql", "tsql"})
+        and ancestor.parts
+        and any(
+            candidate.is_relative_to(ancestor)
+            and candidate.suffix.lower() in {".pks", ".pkb", ".pls"}
+            for candidate in map(PurePosixPath, sources)
+        )
     ):
         markers.add("oracle")
     if path.suffix.lower() == ".sql" and not markers:
@@ -70,16 +114,13 @@ def source_dialect(name: str, source: str, sources: dict[str, str], framework: s
         }
         if schemas & referenced:
             markers.add("oracle")
-        if framework == "liquibase":
+        if framework in {"liquibase", "flyway"}:
             for other, content in sources.items():
                 candidate = PurePosixPath(other)
                 if candidate.parent != path.parent or candidate.suffix.lower() != ".sql":
                     continue
-                sibling = _mask(content, quotes=True)
-                if _ORACLE.search(sibling):
-                    markers.add("oracle")
-                if _POSTGRES.search(sibling):
-                    markers.add("postgres")
+                sibling = _sql_markers(content)
+                markers.update(sibling if framework == "liquibase" else sibling & {"mysql", "tsql"})
     if len(markers) > 1:
         return "conflict"
     return next(iter(markers), "unknown")

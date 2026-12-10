@@ -4,7 +4,7 @@ from sqlglot import exp
 from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 
 from impactanalyser.core.models import Certainty, DependencyNode
-from impactanalyser.core.sql_source import line_at, sql_statements
+from impactanalyser.core.sql_source import SQL_DIALECTS, line_at, sql_statements
 from impactanalyser.history.models import Diagnostic, FileDelta, SourceFindingEvidence
 from impactanalyser.history.snapshot import SourceSnapshot
 from impactanalyser.scanners.migration.adapter import analyze_migration
@@ -52,9 +52,10 @@ def safe_additions(
                     line=node.source_line or 1,
                     snippet=node.evidence[0].snippet or "",
                     rule_id="schema.append_nullable_column",
-                    adapter="oracle"
-                    if node.metadata["target_id"].startswith("oracle://")
-                    else "postgres",
+                    adapter={"pg": "postgres"}.get(
+                        scheme := node.metadata["target_id"].partition("://")[0],
+                        scheme,
+                    ),
                     certainty=Certainty.CONFIRMED,
                 )
                 for node in operations
@@ -67,7 +68,7 @@ def safe_additions(
             for n in head.linked.nodes
             if n.source_file == path and n.node_type == "table"
         }
-        if dialects not in ({"postgres"}, {"oracle"}):
+        if len(dialects) != 1 or not dialects.issubset(SQL_DIALECTS):
             return []
         dialect = str(dialects.pop())
         old = list(sql_statements(base.sources[path], dialect))
@@ -134,13 +135,14 @@ def migration_changes(
         dialects = {
             node.evidence[0].adapter for node in head.linked.nodes if node.source_file == path
         }
-        if dialects not in ({"postgres"}, {"oracle"}):
+        if len(dialects) != 1 or not dialects.issubset(SQL_DIALECTS):
             continue
         dialect = str(next(iter(dialects)))
         old = {statement.strip() for _, statement, _ in sql_statements(previous or "", dialect)}
-        for line, statement, _ in sql_statements(source, dialect):
-            if statement.strip() in old or not statement.lstrip().upper().startswith(
-                ("ALTER ", "DROP ")
+        for line, statement, parsed in sql_statements(source, dialect):
+            if statement.strip() in old or not (
+                isinstance(parsed, (exp.Alter, exp.Drop))
+                or statement.lstrip().upper().startswith(("ALTER ", "DROP "))
             ):
                 continue
             result = analyze_migration("\n" * (line - 1) + statement, path, "flyway", dialect)

@@ -7,7 +7,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import PurePosixPath
 from urllib.parse import quote, unquote
 
-from impactanalyser.core.identifiers import oracle_identifier, postgres_identifier
+from impactanalyser.core.identifiers import database_identifier
 from impactanalyser.core.models import (
     AdapterResult,
     Certainty,
@@ -16,7 +16,7 @@ from impactanalyser.core.models import (
     UnknownBoundary,
 )
 from impactanalyser.scanners.oracle.source import analyze_oracle
-from impactanalyser.scanners.sql.postgres import analyze_postgres
+from impactanalyser.scanners.sql.postgres import analyze_relational
 
 
 def _ordered(
@@ -168,9 +168,20 @@ def replay_schema(results: list[AdapterResult], sources: dict[str, str]) -> Adap
         identity = meta.get("target_id")
         line = operation.source_line or 1
         if sql := meta.get("declaration_sql"):
-            oracle = meta.get("dialect") == "oracle" or str(identity).startswith("oracle://")
-            extract = analyze_oracle if oracle else analyze_postgres
-            result = extract("\n" * (line - 1) + sql, operation.source_file)
+            dialect = meta.get("dialect") or str(identity).partition("://")[0]
+            source = "\n" * (line - 1) + sql
+            result = (
+                analyze_oracle(source, operation.source_file)
+                if dialect == "oracle"
+                else analyze_relational(
+                    source,
+                    operation.source_file,
+                    {
+                        "mysql": "mysql",
+                        "tsql": "tsql",
+                    }.get(dialect, "postgres"),
+                )
+            )
             for node in result.nodes:
                 if node.node_type in {"table", "column", "view", "synonym"}:
                     references = [r for r in result.references if r.source_id == node.id]
@@ -235,12 +246,12 @@ def replay_schema(results: list[AdapterResult], sources: dict[str, str]) -> Adap
             nodes[identity] = _node(operation, sources, identity, "column", line)
         if kind in {"create_table", "add_column"}:
             for name, at in meta.get("columns", ()):
-                fold = (
-                    oracle_identifier if identity.startswith("oracle://") else postgres_identifier
-                )
                 if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$#]*", name):
                     continue
-                value = quote(fold(name), safe="._-$:{}")
+                value = quote(
+                    database_identifier(name, identity.partition("://")[0]),
+                    safe="._-$:{}",
+                )
                 parent = identity.partition("/column/")[0].removesuffix("/table")
                 column_id = f"{parent}/column/{value}"
                 nodes[column_id] = _node(operation, sources, column_id, "column", at)

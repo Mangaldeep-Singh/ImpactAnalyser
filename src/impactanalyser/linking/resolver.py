@@ -10,11 +10,9 @@ from urllib.parse import quote, unquote
 from sqlglot import exp
 
 from impactanalyser.core.identifiers import (
-    oracle_identifier,
-    oracle_object_id,
+    database_identifier,
+    database_object_id,
     oracle_qualified_name,
-    postgres_identifier,
-    postgres_object_id,
 )
 from impactanalyser.core.models import (
     AdapterResult,
@@ -25,7 +23,16 @@ from impactanalyser.core.models import (
     UnknownBoundary,
 )
 from impactanalyser.core.sql_access import DML, READ, mutation
-from impactanalyser.core.sql_source import identifier, line_at, relation, sql_statements
+from impactanalyser.core.sql_source import (
+    SQL_DIALECTS,
+    identifier,
+    line_at,
+    polyglot_boundary,
+    relation,
+    sql_statements,
+)
+
+_SQL_BY_SCHEME = {"pg": "postgres", "oracle": "oracle", "mysql": "mysql", "tsql": "tsql"}
 
 
 @dataclass(frozen=True)
@@ -76,10 +83,13 @@ class _Index:
         self.python: dict[str, list[DependencyNode]] = defaultdict(list)
         self.oracle_callables: dict[tuple[str, ...], list[DependencyNode]] = defaultdict(list)
         self.oracle_packages: set[tuple[str, ...]] = set()
+        self.sql_schemes: set[str] = set()
         self.python_roots: set[str] = set()
         for n in nodes:
             canonical = _canonical(n)
             self.ids[canonical].append(n)
+            if n.node_type in {"table", "view", "synonym"}:
+                self.sql_schemes.add(canonical.partition("://")[0])
             self.names[n.name].append(n)
             self.files[n.source_file].append(n)
             if canonical.startswith("py://") and n.node_type in {"module", "class", "function"}:
@@ -116,12 +126,11 @@ def _parts(raw: str, dialect: str) -> list[str]:
     expr = select.expressions[0] if len(select.expressions) == 1 else None
     if not isinstance(expr, exp.Column):
         return []
-    fold = oracle_identifier if dialect == "oracle" else postgres_identifier
-    return [fold(name, quoted=q) for name, q in map(identifier, expr.parts)]
+    return [database_identifier(name, dialect, quoted=q) for name, q in map(identifier, expr.parts)]
 
 
 def _qualified(index: _Index, raw: str, kind: str, dialect: str) -> list[DependencyNode]:
-    parts = _parts(raw, "oracle" if dialect == "oracle" else "postgres")
+    parts = _parts(raw, _SQL_BY_SCHEME[dialect])
     if kind == "column" and len(parts) >= 2:
         column = parts.pop()
     elif kind == "column":
@@ -156,38 +165,48 @@ def _sql_scope(
         statement.find_all(exp.Subquery, exp.CTE, exp.SetOperation)
     ):
         return None
+    if polyglot_boundary(dialect, source, statement):
+        return None
     tables = list(statement.find_all(exp.Table))
     if not tables:
         return None
-    fold = oracle_identifier if dialect == "oracle" else postgres_identifier
-    identifier_for = oracle_object_id if dialect == "oracle" else postgres_object_id
     bindings: dict[str, _Binding] = {}
     for table in tables:
         schema, sq, name, nq = relation(table)
         if not name or table.catalog or "@" in table.sql():
             return None
         namespace = (
-            identifier_for(schema, name, quoted=(sq, nq)).rsplit("/", 1)[0] if schema else None
+            database_object_id(dialect, schema, name, quoted=(sq, nq)).rsplit("/", 1)[0]
+            if schema
+            else None
         )
         alias = table.args.get("alias")
         if isinstance(alias, exp.TableAlias) and alias.args.get("columns"):
             return None
         alias_name, aq = identifier(alias.this) if isinstance(alias, exp.TableAlias) else (name, nq)
-        visible = fold(alias_name, quoted=aq)
+        visible = database_identifier(alias_name, dialect, quoted=aq)
         if visible in bindings:
             return None
-        bindings[visible] = (fold(name, quoted=nq), namespace, table)
+        bindings[visible] = (database_identifier(name, dialect, quoted=nq), namespace, table)
     return line, statement, bindings
 
 
 def _embedded(ref: SymbolReference, index: _Index) -> tuple[list[SymbolReference], bool]:
     """Bind SELECT projections and filters within one explicit table/alias scope."""
     source = re.sub(r"%\([A-Za-z_][A-Za-z_0-9]*\)s", "?", ref.symbol)
-    pg = _sql_scope(source, "postgres")
-    oracle = _sql_scope(source, "oracle")
+    hint = ref.metadata.get("dialect")
+    options = {
+        scheme: _sql_scope(source, sql_dialect)
+        for scheme, sql_dialect in _SQL_BY_SCHEME.items()
+        if (
+            hint in {scheme, sql_dialect}
+            if hint in SQL_DIALECTS or hint == "pg"
+            else scheme in {"pg", "oracle"} or scheme in index.sql_schemes
+        )
+    }
     candidates = [
         (dialect, parsed)
-        for dialect, parsed in (("pg", pg), ("oracle", oracle))
+        for dialect, parsed in options.items()
         if parsed is not None
         and any(
             namespace is not None and index.relations(name, dialect, namespace)
@@ -198,21 +217,32 @@ def _embedded(ref: SymbolReference, index: _Index) -> tuple[list[SymbolReference
         return [], True
     if candidates:
         dialect, parsed = candidates[0]
-    elif pg is not None:
+    elif (pg := options.get("pg")) is not None:
         dialect, parsed = "pg", pg
+    elif len(options) == 1 and (only := next(iter(options.values()))) is not None:
+        dialect, parsed = next(iter(options)), only
     else:
         return [], True
     statement_line, statement, bindings = parsed
-    fold = oracle_identifier if dialect == "oracle" else postgres_identifier
-    write = mutation(statement, "oracle" if dialect == "oracle" else "postgres")
+
+    def fold(value: str, *, quoted: bool = False) -> str:
+        return database_identifier(value, dialect, quoted=quoted)
+
+    write = mutation(statement, _SQL_BY_SCHEME[dialect])
     if write and not ref.metadata.get("write_context"):
         return [], False  # A literal defined or constructed without execution is inert.
     if not write and not isinstance(statement, exp.Select):
         return [], True
     read_access = READ if ref.metadata.get("write_context") else {}
     observations: list[tuple[str, str, str | None, str, exp.Expression, dict[str, object]]] = [
-        (name, "table", namespace, name, node, write.access() if write and node is write.target
-         else read_access)
+        (
+            name,
+            "table",
+            namespace,
+            name,
+            node,
+            write.access() if write and node is write.target else read_access,
+        )
         for name, namespace, node in bindings.values()
     ]
     written_columns = {id(column) for column in write.columns} if write else set()
@@ -275,7 +305,7 @@ def _embedded(ref: SymbolReference, index: _Index) -> tuple[list[SymbolReference
                     "namespace_hint": namespace,
                     "certainty": certainty,
                     "confidence": 1.0 if certainty == Certainty.CONFIRMED else ref.confidence,
-                    "metadata": {**ref.metadata, **access},
+                    "metadata": {**ref.metadata, **access, "embedded_dialect": dialect},
                     "evidence": [
                         evidence.model_copy(
                             update={
@@ -285,8 +315,11 @@ def _embedded(ref: SymbolReference, index: _Index) -> tuple[list[SymbolReference
                                 else evidence.snippet,
                                 "rule_id": (
                                     "link.oracle_dml" if dialect == "oracle" else "link.literal_dml"
-                                ) if write else (
-                                    "link.oracle_select" if dialect == "oracle"
+                                )
+                                if write
+                                else (
+                                    "link.oracle_select"
+                                    if dialect == "oracle"
                                     else "link.literal_select"
                                 ),
                                 "certainty": certainty,
@@ -300,7 +333,10 @@ def _embedded(ref: SymbolReference, index: _Index) -> tuple[list[SymbolReference
 
 
 def _ml_candidates(
-    index: _Index, ref: SymbolReference, kind: str, peers: list[SymbolReference],
+    index: _Index,
+    ref: SymbolReference,
+    kind: str,
+    peers: list[SymbolReference],
 ) -> list[DependencyNode]:
     file = ref.evidence[0].file.partition("#cell-")[0]
     if kind == "ml_column":
@@ -308,7 +344,8 @@ def _ml_candidates(
         location = ref.metadata.get("sql_call_line")
         for peer in peers:
             if (
-                location is None or peer.expected_types != ["sql_statement"]
+                location is None
+                or peer.expected_types != ["sql_statement"]
                 or peer.metadata.get("sql_call_line") != location
             ):
                 continue
@@ -322,21 +359,23 @@ def _ml_candidates(
         if location is not None:
             return []
         features = [
-            node for node in index.names.get(ref.symbol, [])
-            if node.node_type == "ml_feature" and (
-                not ref.qualifier or node.metadata.get("feature_view") == ref.qualifier
-            )
+            node
+            for node in index.names.get(ref.symbol, [])
+            if node.node_type == "ml_feature"
+            and (not ref.qualifier or node.metadata.get("feature_view") == ref.qualifier)
         ]
         if features or ref.qualifier:
             return _project(features, file)
         return [
-            node for node in index.names.get(ref.symbol, [])
+            node
+            for node in index.names.get(ref.symbol, [])
             if node.node_type == "column" and node.id.startswith(("pg://", "oracle://"))
         ]
     if kind == "ml_feature_list":
         module, _, name = ref.symbol.rpartition(".")
         candidates = [
-            node for node in index.names.get(name, [])
+            node
+            for node in index.names.get(name, [])
             if node.node_type == kind and (not module or node.metadata.get("module") == module)
         ]
         local = [node for node in candidates if node.source_file == file]
@@ -350,7 +389,9 @@ def _ml_candidates(
         if parent.name in {"config", "configs"}:
             paths.add((parent.parent / path).as_posix())
         return [
-            node for possible in sorted(paths) for node in index.files.get(possible, [])
+            node
+            for possible in sorted(paths)
+            for node in index.files.get(possible, [])
             if node.node_type == "module" and node.id.startswith("py://")
         ]
     if kind == "ml_serving_endpoint":
@@ -359,7 +400,8 @@ def _ml_candidates(
             file,
         )
     return _project(
-        [node for node in index.names.get(ref.symbol, []) if node.node_type == kind], file,
+        [node for node in index.names.get(ref.symbol, []) if node.node_type == kind],
+        file,
     )
 
 
@@ -373,7 +415,8 @@ def _candidates(
         return _ml_candidates(index, ref, kind, peers)
     if rule == "ml.database_source":
         return [
-            node for dialect in ("pg", "oracle")
+            node
+            for dialect in ("pg", "oracle")
             for node in _qualified(index, ref.symbol, kind, dialect)
         ]
     if kind == "python_callable":
@@ -401,7 +444,8 @@ def _candidates(
             matches = index.oracle_callables.get(key, [])
             package_key = key[:2]
             if (
-                len(key) == 3 and package_key in index.oracle_packages
+                len(key) == 3
+                and package_key in index.oracle_packages
                 and package_key != tuple(scope or ())
                 and not any("/package/" in _canonical(node) for node in matches)
             ):
@@ -410,10 +454,19 @@ def _candidates(
         return resolved
     kind = next(iter(ref.expected_types), "")
     embedded = rule in {
-        "link.literal_select", "link.oracle_select", "link.literal_dml", "link.oracle_dml"
+        "link.literal_select",
+        "link.oracle_select",
+        "link.literal_dml",
+        "link.oracle_dml",
     }
-    if embedded or evidence.adapter in {"postgres", "dbt"}:
-        dialect = "oracle" if rule in {"link.oracle_select", "link.oracle_dml"} else "pg"
+    if embedded or evidence.adapter in {"postgres", "dbt", "mysql", "tsql"}:
+        dialect = ref.metadata.get("embedded_dialect") or (
+            evidence.adapter
+            if evidence.adapter in {"mysql", "tsql"}
+            else "oracle"
+            if rule in {"link.oracle_select", "link.oracle_dml"}
+            else "pg"
+        )
         if kind == "table":
             return index.relations(ref.symbol, dialect, ref.namespace_hint)
         if kind == "column":
@@ -430,7 +483,7 @@ def _candidates(
             if embedded:
                 relations = index.relations(ref.qualifier or "", dialect, None)
             elif len(tables) == 1 and ref.qualifier in (None, tables[0].symbol):
-                relations = index.relations(tables[0].symbol, "pg", tables[0].namespace_hint)
+                relations = index.relations(tables[0].symbol, dialect, tables[0].namespace_hint)
             else:
                 return []
             if len(relations) != 1:
@@ -444,11 +497,12 @@ def _candidates(
             return []
         return _qualified(index, ref.symbol, kind, "oracle")
     if rule == "migration.dml":
-        dialect = "oracle" if ref.metadata.get("dialect") == "oracle" else "pg"
+        dialect = ref.metadata.get("dialect") or "pg"
+        dialect = "pg" if dialect == "postgres" else dialect
         return _qualified(index, ref.symbol, kind, dialect)
     if rule in {"python.orm_column", "python.orm_table", "python.foreign_key", "python.orm_access"}:
         return [
-            n for dialect in ("pg", "oracle") for n in _qualified(index, ref.symbol, kind, dialect)
+            n for dialect in _SQL_BY_SCHEME for n in _qualified(index, ref.symbol, kind, dialect)
         ]
     if rule in {"python.import", "python.from_import"}:
         symbol = ref.symbol
@@ -503,7 +557,8 @@ def _orm_refs(index: _Index, ref: SymbolReference) -> list[SymbolReference]:
             ref.model_copy(
                 update={"expected_types": ["column"], "symbol": f"{table}.{columns[prop]}"}
             )
-            for prop in props if prop in columns
+            for prop in props
+            if prop in columns
         ),
     ]
 
@@ -529,7 +584,8 @@ def _resolve(
         ):
             return
         if (
-            not candidates and ref.evidence[0].rule_id == "oracle.call"
+            not candidates
+            and ref.evidence[0].rule_id == "oracle.call"
             and len(oracle_qualified_name(ref.symbol)) == 1
         ):
             return  # Built-ins and local expressions are outside that callable inventory.

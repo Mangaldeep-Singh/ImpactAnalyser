@@ -8,15 +8,20 @@ import yaml
 from sqlglot import exp
 
 from impactanalyser.core.identifiers import (
+    database_column_id,
+    database_object_id,
     oracle_column_id,
-    oracle_object_id,
-    postgres_column_id,
-    postgres_object_id,
 )
 from impactanalyser.core.models import AdapterResult
 from impactanalyser.core.observations import Observations
 from impactanalyser.core.sql_access import DML, mutation
-from impactanalyser.core.sql_source import line_at, relation, sql_statements
+from impactanalyser.core.sql_source import (
+    SQL_DIALECTS,
+    line_at,
+    polyglot_boundary,
+    relation,
+    sql_statements,
+)
 
 _ALEMBIC = {
     "create_table",
@@ -60,10 +65,9 @@ def _target_id(
     if "column" in kind:
         if not column:
             return None
-        make_column = oracle_column_id if dialect == "oracle" else postgres_column_id
-        return make_column(schema, name, column, quoted=quoted)
-    make_object = oracle_object_id if dialect == "oracle" else postgres_object_id
-    return make_object(
+        return database_column_id(dialect, schema, name, column, quoted=quoted)
+    return database_object_id(
+        dialect,
         schema,
         name,
         object_type="view" if "view" in kind else "table",
@@ -112,7 +116,7 @@ def analyze_migration(
     owner = out.node(f"migration://{framework}/{file}", file, "migration", 1, "migration.file")
     if framework == "liquibase" and file.lower().endswith((".yaml", ".yml")):
         _liquibase(out, owner, dialect, available_files)
-    elif dialect not in {"postgres", "oracle"}:
+    elif dialect not in SQL_DIALECTS:
         out.unknown(1, "migration.dialect", "Unsupported SQL dialect")
     elif framework == "alembic":
         _alembic(out, owner, dialect)
@@ -161,8 +165,10 @@ def _literal(node: ast.AST | None) -> str:
 
 def _column_constructor(call: ast.Call) -> bool:
     return (
-        isinstance(call.func, ast.Name) and call.func.id == "Column"
-        or isinstance(call.func, ast.Attribute) and call.func.attr == "Column"
+        isinstance(call.func, ast.Name)
+        and call.func.id == "Column"
+        or isinstance(call.func, ast.Attribute)
+        and call.func.attr == "Column"
     )
 
 
@@ -318,12 +324,19 @@ def _liquibase(out: Observations, owner: str, dialect: str, available: frozenset
             continue
         change_set = _items(_items(item).get("changeSet"))
         dbms = _field(change_set, "dbms").strip().lower()
-        selected = {"postgresql": "postgres", "oracle": "oracle"}.get(dbms)
+        selected = {
+            "postgresql": "postgres",
+            "oracle": "oracle",
+            "mysql": "mysql",
+            "mssql": "tsql",
+            "sqlserver": "tsql",
+            "tsql": "tsql",
+        }.get(dbms)
         if (dbms and not selected) or (selected and dialect not in {"unknown", selected}):
             out.unknown(item.start_mark.line + 1, "migration.dialect", "Unresolved DBMS selection")
             continue
         effective = selected or dialect
-        if effective not in {"postgres", "oracle"}:
+        if effective not in SQL_DIALECTS:
             out.unknown(item.start_mark.line + 1, "migration.dialect", "Unspecified DBMS")
             continue
         steps = change_set.get("changes")
@@ -409,7 +422,12 @@ def _liquibase(out: Observations, owner: str, dialect: str, available: frozenset
 
 
 def _record_write(
-    out: Observations, owner: str, stmt: exp.Expression, dialect: str, at: int, anchor: bool,
+    out: Observations,
+    owner: str,
+    stmt: exp.Expression,
+    dialect: str,
+    at: int,
+    anchor: bool,
 ) -> bool:
     write = mutation(stmt, dialect)
     if write is None or write.target.catalog or write.target.args.get("joins"):
@@ -422,15 +440,23 @@ def _record_write(
     )
     metadata = {**write.access(), "dialect": dialect}
     out.reference(
-        owner, raw, "table", at if anchor else line_at(write.target, at),
-        "migration.dml", metadata=metadata,
+        owner,
+        raw,
+        "table",
+        at if anchor else line_at(write.target, at),
+        "migration.dml",
+        metadata=metadata,
     )
     for column in write.columns:
         part = column.this if isinstance(column, exp.Column) else column
         if isinstance(part, exp.Identifier):
             out.reference(
-                owner, f"{raw}.{part.sql(dialect=dialect)}", "column",
-                at if anchor else line_at(column, at), "migration.dml", metadata=metadata,
+                owner,
+                f"{raw}.{part.sql(dialect=dialect)}",
+                "column",
+                at if anchor else line_at(column, at),
+                "migration.dml",
+                metadata=metadata,
             )
     return True
 
@@ -447,6 +473,9 @@ def _sql(
 ) -> None:
     for line, statement, stmt in sql_statements(source, dialect):
         at = offset if anchor else offset + line - 1
+        if boundary := polyglot_boundary(dialect, statement, stmt):
+            out.unknown(at, *boundary)
+            continue
         if isinstance(stmt, DML):
             if phase == "forward" and not _record_write(out, owner, stmt, dialect, at, anchor):
                 out.unknown(at, "migration.write_target", "Mutation target is unresolved")
@@ -551,7 +580,9 @@ def _sql(
                                 name,
                                 target.sql(dialect=dialect),
                                 action_line,
-                                change_sql=action.sql(dialect=dialect),
+                                change_sql=statement
+                                if dialect in {"mysql", "tsql"}
+                                else action.sql(dialect=dialect),
                                 new_name=(
                                     action.args["to"].name
                                     if isinstance(action, exp.RenameColumn)

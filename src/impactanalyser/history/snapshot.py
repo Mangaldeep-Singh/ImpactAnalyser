@@ -26,7 +26,7 @@ from impactanalyser.scanners.ml.artifacts import analyze_config, analyze_dbt, an
 from impactanalyser.scanners.openapi.adapter import analyze_openapi
 from impactanalyser.scanners.oracle.source import analyze_oracle
 from impactanalyser.scanners.python.adapter import analyze_python
-from impactanalyser.scanners.sql.postgres import analyze_postgres
+from impactanalyser.scanners.sql.postgres import analyze_postgres, analyze_relational
 
 
 @dataclass(frozen=True)
@@ -62,6 +62,8 @@ def _analyze(
         return analyze_config(source, name)
     if family.key == "oracle_plsql":
         return analyze_oracle(source, name)
+    if family.key in {"mysql", "tsql"}:
+        return analyze_relational(source, name, family.dialect)
     if family.key == "postgresql":
         if family.dialect == "conflict":
             observations = Observations("snapshot", name, source)

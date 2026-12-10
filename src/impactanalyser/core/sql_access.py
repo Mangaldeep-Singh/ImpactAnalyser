@@ -64,6 +64,10 @@ def mutation(statement: exp.Expression, dialect: str) -> Mutation | None:
         return None
     if not isinstance(target, exp.Table):
         return None
-    normalized = normalize_identifiers(statement.copy(), dialect=dialect)
+    normalized = (
+        normalize_identifiers(statement.copy(), dialect=dialect)
+        if dialect in {"postgres", "oracle"}
+        else statement
+    )
     fingerprint = sha256(normalized.sql(dialect=dialect, comments=False).encode()).hexdigest()
     return Mutation(target, tuple(columns), operation, fingerprint)

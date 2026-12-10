@@ -15,9 +15,8 @@ from impactanalyser.core.certainty import path_certainty, path_confidence
 from impactanalyser.core.graph import DependencyGraph
 from impactanalyser.core.identifiers import (
     api_operation_id,
-    oracle_column_id,
-    oracle_object_id,
-    postgres_column_id,
+    database_column_id,
+    database_object_id,
     postgres_object_id,
 )
 from impactanalyser.core.models import AdapterResult, Certainty, DependencyEdge, DependencyNode
@@ -80,14 +79,20 @@ def _signatures(snapshot: SourceSnapshot) -> dict[tuple[str, str], str]:
         by_file[node.source_file].append(node)
     for file, source in snapshot.sources.items():
         nodes = by_file[file]
-        dialect = "oracle" if any(n.evidence[0].adapter == "oracle" for n in nodes) else "postgres"
+        dialect = next(
+            (
+                n.evidence[0].adapter
+                for n in nodes
+                if n.evidence[0].adapter in {"oracle", "mysql", "tsql"}
+            ),
+            "postgres",
+        )
         if any(n.node_type in {"table", "view"} for n in nodes):
-            column_id = oracle_column_id if dialect == "oracle" else postgres_column_id
-            object_id = oracle_object_id if dialect == "oracle" else postgres_object_id
             for _, _, stmt in sql_statements(source, dialect):
                 if not isinstance(stmt, exp.Create):
                     continue
-                stmt = normalize_identifiers(stmt, dialect=dialect)
+                if dialect in {"postgres", "oracle"}:
+                    stmt = normalize_identifiers(stmt, dialect=dialect)
                 target = stmt.this
                 table = target.this if isinstance(target, exp.Schema) else target
                 if not isinstance(table, exp.Table):
@@ -100,14 +105,18 @@ def _signatures(snapshot: SourceSnapshot) -> dict[tuple[str, str], str]:
                     for elem in target.expressions:
                         if isinstance(elem, exp.ColumnDef):
                             col, cq = identifier(elem.this)
-                            key = column_id(schema, name, col, quoted=(sq, nq, cq))
+                            key = database_column_id(
+                                dialect, schema, name, col, quoted=(sq, nq, cq)
+                            )
                             contracts[(key, file)] = elem.sql(dialect=dialect, comments=False)
                         else:
                             constraints.append(elem.sql(dialect=dialect, comments=False))
-                    key = object_id(schema, name, quoted=(sq, nq))
+                    key = database_object_id(dialect, schema, name, quoted=(sq, nq))
                     contracts[(key, file)] = repr(sorted(constraints))
                 elif stmt.args.get("kind") == "VIEW":
-                    key = object_id(schema, name, object_type="view", quoted=(sq, nq))
+                    key = database_object_id(
+                        dialect, schema, name, object_type="view", quoted=(sq, nq)
+                    )
                     contracts[(key, file)] = stmt.sql(dialect=dialect, comments=False)
         if any(n.evidence[0].adapter == "openapi" for n in nodes):
             # Node marks bound the original operation even for compact JSON and multiline YAML.
@@ -164,9 +173,7 @@ def _issues(snap: SourceSnapshot, side: Literal["base", "head"]) -> list[Diagnos
 
 
 def _definitions(snapshot: SourceSnapshot) -> dict[str, DependencyNode]:
-    return {
-        n.id: n for n in snapshot.linked.nodes if n.node_type in _TARGET_TYPES or _callable(n)
-    }
+    return {n.id: n for n in snapshot.linked.nodes if n.node_type in _TARGET_TYPES or _callable(n)}
 
 
 def _edge_key(edge: DependencyEdge) -> tuple[str, str, str]:
@@ -189,7 +196,8 @@ def compare_sources(
         b.evidence[0].file for b in head.linked.boundaries
     }
     unreadable_files = {d.file for d in head.diagnostics} | {
-        b.evidence[0].file for b in head.linked.boundaries
+        b.evidence[0].file
+        for b in head.linked.boundaries
         if b.evidence[0].rule_id == "python.syntax"
     }
     changes = {}
@@ -339,7 +347,8 @@ def compare_sources(
     for identity, observations in head_edges.items():
         source_id, target_id, relationship = identity
         if (
-            relationship != "calls" or target_id not in signature_changes
+            relationship != "calls"
+            or target_id not in signature_changes
             or identity in witnessed_calls
         ):
             continue
@@ -351,6 +360,7 @@ def compare_sources(
     blast_nodes: set[str] = set()
     blast_edges: set[str] = set()
     source_nodes = {node.id: node for node in base.linked.nodes} if blast_radius is not None else {}
+
     def record_path(
         path: Iterable[DependencyEdge],
         pairs: Iterable[tuple[DependencyEdge | None, DependencyEdge]],
@@ -466,8 +476,11 @@ def compare_sources(
                 dict(
                     rule_id=rule,
                     finding_kind=(
-                        "behavioral_body_change" if change == "body_changed" else
-                        "call_graph" if _callable(target) else "schema_change"
+                        "behavioral_body_change"
+                        if change == "body_changed"
+                        else "call_graph"
+                        if _callable(target)
+                        else "schema_change"
                     ),
                     target_id=key,
                     consumer_id=consumer,
@@ -476,6 +489,7 @@ def compare_sources(
                     evidence=evidence,
                 )
             )
+
     def assess(
         signatures: tuple[PythonSignature, PythonSignature], edge: DependencyEdge
     ) -> Certainty | None:
@@ -520,9 +534,9 @@ def compare_sources(
                     target_id=key,
                     consumer_id=consumer,
                     certainty=certainty,
-                    confidence=confidence if certainty == Certainty.CONFIRMED else min(
-                        0.5, confidence
-                    ),
+                    confidence=confidence
+                    if certainty == Certainty.CONFIRMED
+                    else min(0.5, confidence),
                     evidence=evidence,
                 )
             )
@@ -555,7 +569,8 @@ def compare_sources(
                 certainty=certainty,
                 confidence=min(0.5, path_confidence([writer, *path])),
                 writer=dict(
-                    writer_id=writer.source_id, operation=writer.metadata["operation"],
+                    writer_id=writer.source_id,
+                    operation=writer.metadata["operation"],
                     evidence=writer_evidence,
                 ),
                 evidence=evidence,

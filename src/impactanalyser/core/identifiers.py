@@ -36,6 +36,15 @@ def postgres_identifier(value: str, *, quoted: bool = False) -> str:
     return value if quoted else value.lower()
 
 
+def database_identifier(value: str, dialect: str, *, quoted: bool = False) -> str:
+    """Preserve spelling where database collation or filesystem rules are unknown."""
+    if dialect == "oracle":
+        return oracle_identifier(value, quoted=quoted)
+    if dialect in {"pg", "postgres"}:
+        return postgres_identifier(value, quoted=quoted)
+    return value
+
+
 def _database_id(
     dialect: str,
     schema: str,
@@ -43,11 +52,35 @@ def _database_id(
     tail: str,
     quoted: tuple[bool, bool],
 ) -> str:
-    fold = postgres_identifier if dialect == "pg" else oracle_identifier
     return (
-        f"{dialect}://{_segment(fold(schema, quoted=quoted[0]))}/"
-        f"{_segment(fold(name, quoted=quoted[1]))}/{tail}"
+        f"{dialect}://{_segment(database_identifier(schema, dialect, quoted=quoted[0]))}/"
+        f"{_segment(database_identifier(name, dialect, quoted=quoted[1]))}/{tail}"
     )
+
+
+def database_object_id(
+    dialect: str,
+    schema: str,
+    name: str,
+    *,
+    object_type: str = "table",
+    quoted: tuple[bool, bool] = (False, False),
+) -> str:
+    scheme = "pg" if dialect == "postgres" else dialect
+    return _database_id(scheme, schema, name, _segment(object_type), quoted)
+
+
+def database_column_id(
+    dialect: str,
+    schema: str,
+    table: str,
+    column: str,
+    *,
+    quoted: tuple[bool, bool, bool] = (False, False, False),
+) -> str:
+    name = _segment(database_identifier(column, dialect, quoted=quoted[2]))
+    scheme = "pg" if dialect == "postgres" else dialect
+    return _database_id(scheme, schema, table, f"column/{name}", (quoted[0], quoted[1]))
 
 
 def oracle_object_id(

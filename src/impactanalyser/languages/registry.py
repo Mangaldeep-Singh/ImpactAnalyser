@@ -47,6 +47,10 @@ _LANGUAGES = (
         frozenset({".sql", ".pks", ".pkb", ".pls"}),
         "Oracle SQL or PL/SQL",
     ),
+    Language("mysql", "MySQL", "database", frozenset({".sql"}), "MySQL path or SQL markers"),
+    Language(
+        "tsql", "SQL Server T-SQL", "database", frozenset({".sql"}), "SQL Server path or markers"
+    ),
     Language(
         "openapi",
         "OpenAPI",
@@ -65,7 +69,10 @@ _LANGUAGES = (
     Language("dbt", "dbt SQL", "ml", frozenset({".sql"}), "dbt path or static Jinja macros"),
     Language("feature_store", "Feature Store", "ml", frozenset({".py"}), "Feast FeatureView"),
     Language(
-        "ml_config", "ML Config", "ml", frozenset({".yaml", ".yml", ".json"}),
+        "ml_config",
+        "ML Config",
+        "ml",
+        frozenset({".yaml", ".yml", ".json"}),
         "ML-specific declaration keys",
     ),
     Language(
@@ -171,7 +178,8 @@ def classify_source(name: str, source: str, context: dict[str, str]) -> SourceFa
         else "unknown"
     )
     if framework:
-        return SourceFamily("migrations", framework, dialect)
+        migration_key = dialect if dialect in {"mysql", "tsql"} else "migrations"
+        return SourceFamily(migration_key, framework, dialect)
     if _is_openapi(source, path):
         return SourceFamily("openapi")
     if key := ml_family(path, source):
@@ -180,6 +188,8 @@ def classify_source(name: str, source: str, context: dict[str, str]) -> SourceFa
         return SourceFamily("python")
     if suffix in {".pks", ".pkb", ".pls"} or dialect == "oracle":
         return SourceFamily("oracle_plsql", dialect="oracle")
+    if suffix == ".sql" and dialect in {"mysql", "tsql"}:
+        return SourceFamily(dialect, dialect=dialect)
     if suffix == ".sql":
         return SourceFamily("postgresql", dialect=dialect)
     if _is_openapi(source, path):
