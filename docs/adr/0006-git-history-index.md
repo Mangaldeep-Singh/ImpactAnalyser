@@ -2,15 +2,20 @@
 
 Date: 2026-11-30
 
-Status: Proposed
+Status: Accepted (2026-12-11)
 
-The local implementation indexes commits and parent-relative file diffs with ref checkpoints and stores expiring comparison reports. The implementation also caches linked snapshots by source generation and commit, and compares each child with its available parents for symbol queries. Each event retains the source evidence on its respective revision. Incomplete comparisons suppress lifecycle claims. The decision remains Proposed pending release-level retention and representative-scale performance verification.
+The local implementation indexes commits and parent-relative file diffs,
+caches linked snapshots by source generation, and compares each child with
+available parents for symbol queries. Each event retains revision-scoped
+evidence. Incomplete comparisons suppress lifecycle claims. Verification
+covers pruning, cold-equivalent rebuild, future schema refusal and measured
+query performance. See [release evidence](../security-and-performance.md).
 
 ## Context and problem
 
 Repeated history queries can revisit the same immutable commits and blobs. A ref name can move, a shallow repository can gain parents, and adapter upgrades can change extracted evidence. How should subsequent runs reuse work without presenting stale findings?
 
-## Decision proposed
+## Decision
 
 Keep Git as the source of truth and make the local SQLite index disposable. Store the [history records](../git-history-engine.md) outside the scanned checkout. Resolve the requested tip at run start. For a compatible checkpoint whose tip is an ancestor, walk newly reachable commits, including side branches merged since the checkpoint. Use unique keys and transactions so retries are idempotent. Publish the new checkpoint only after all promised rows and coverage diagnostics are committed; readers see the previous complete generation during a failed update.
 
@@ -22,7 +27,13 @@ On-demand reads minimize local storage and remain the fallback for one-off analy
 
 ## Consequences and risks
 
-Local indexes can improve repeated queries but consume disk and retain sensitive history. Require explicit retention and purge behavior before release. Bound concurrent writers and test interruption, retry, ref movement and deepening against a fresh rebuild. Benchmark cold and warm queries before accepting indexing as the default.
+Reports expire 30 days from creation and can be pruned explicitly with
+`history prune`. Pruning removes associated origin, options and details.
+Gate audits retain a separate lifecycle. Derived Git rows can be rebuilt at
+a new external path. SQLite writes are serialized and unsupported future
+schemas are refused. The representative benchmark verified identical cold
+and indexed outputs. Association with an external incident system remains
+optional and depends on verified incident evidence.
 
 ## References
 

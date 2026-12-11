@@ -9,6 +9,8 @@ from pydantic import RootModel
 from impactanalyser.api.service import ReportDetail, ReportService, canonical_report_id, group_gates
 from impactanalyser.export.executive import ExecutiveFormat, render_executive
 from impactanalyser.governance import SignoffLedger
+from impactanalyser.history.git_reader import GitReader
+from impactanalyser.history.index import repository_id
 from impactanalyser.history.models import CompareReport
 from impactanalyser.migration.cli import _read
 from impactanalyser.migration.planning import plan_migration
@@ -42,10 +44,13 @@ def load_report(
     return stored, service.signoffs(identity)
 
 
-def write_output(path: Path, content: str) -> None:
+def write_output(path: Path, content: str, *, scanned_repository: str) -> None:
     target = path.parent.resolve() / path.name
     if any(part.casefold() == ".git" for part in target.parts):
         raise ValueError("Output must be outside Git metadata")
+    checkout = next((parent for parent in target.parents if (parent / ".git").exists()), None)
+    if checkout is not None and repository_id(GitReader(checkout)) == scanned_repository:
+        raise ValueError("Output must be outside the scanned checkout")
     with target.open("x", encoding="utf-8", newline="\n") as stream:
         stream.write(content)
 
@@ -59,7 +64,10 @@ def export_report(
     """Write a standalone Markdown or HTML impact report to a new file."""
     try:
         detail, ledger = load_report(report_id_or_json, ReportService.from_environment())
-        write_output(output, render_executive(detail, format, ledger))
+        write_output(
+            output, render_executive(detail, format, ledger),
+            scanned_repository=detail.report.repository_id,
+        )
     except (OSError, ValueError) as exc:
         message = str(exc) if isinstance(exc, ValueError) else "Could not create the output file"
         typer.echo(message, err=True)

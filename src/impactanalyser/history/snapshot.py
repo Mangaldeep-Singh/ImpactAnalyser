@@ -108,7 +108,13 @@ def read_snapshot(
             continue
         total += size
         try:
-            context[name] = reader.raw_blob(oid).decode("utf-8-sig")
+            data = reader.raw_blob(oid)
+            if b"\0" in data:
+                issues.append(Diagnostic(
+                    rule_id="snapshot.unavailable", file=name, reason="Source blob is binary",
+                ))
+                continue
+            context[name] = data.decode("utf-8-sig")
         except (UnicodeError, HistoryError, RecursionError, ValueError) as exc:
             issues.append(
                 Diagnostic(
