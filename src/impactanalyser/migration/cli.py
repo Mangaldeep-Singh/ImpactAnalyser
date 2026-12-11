@@ -8,6 +8,7 @@ import typer
 from pydantic import BaseModel
 
 from impactanalyser.agents import Synthesis, synthesize
+from impactanalyser.api.service import ReportService
 from impactanalyser.history.models import CompareReport
 from impactanalyser.migration.planning import MigrationPlan, plan_migration, verify_migration
 
@@ -87,10 +88,18 @@ def verify(
     format: OutputFormat = OutputFormat.TEXT,
 ) -> None:
     """Verify plan integrity and optional post-change source evidence."""
+    comparison = _read(report, CompareReport)
+    service = ReportService.from_environment()
+    try:
+        ledger = service.archived_signoffs(comparison)
+    except (OSError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
     result = verify_migration(
-        _read(report, CompareReport),
+        comparison,
         _read(plan, MigrationPlan),
         _read(observed, CompareReport) if observed is not None else None,
+        ledger=ledger,
     )
     if format == OutputFormat.JSON:
         typer.echo(result.model_dump_json(indent=2))

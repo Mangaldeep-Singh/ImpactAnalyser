@@ -6,11 +6,13 @@ import sqlite3
 import stat
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
+from impactanalyser.governance import Signoff, SignoffRequest
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.models import CompareReport, FileDelta
 
@@ -25,6 +27,14 @@ _REPORT_OPTIONS = """CREATE TABLE IF NOT EXISTS report_options (
 _REPORT_DETAILS = """CREATE TABLE IF NOT EXISTS report_details (
     report_id TEXT PRIMARY KEY NOT NULL REFERENCES reports(report_id) ON DELETE CASCADE,
     payload TEXT NOT NULL)"""
+_REPORT_ORIGINS = """CREATE TABLE IF NOT EXISTS report_origins (
+    report_id TEXT PRIMARY KEY NOT NULL REFERENCES reports(report_id) ON DELETE CASCADE,
+    checkout TEXT NOT NULL)"""
+_SIGNOFFS = """CREATE TABLE IF NOT EXISTS gate_signoffs (
+    sequence INTEGER PRIMARY KEY, report_id TEXT NOT NULL, gate_id TEXT NOT NULL,
+    repository_id TEXT NOT NULL, merge_base_sha TEXT NOT NULL, head_sha TEXT NOT NULL,
+    reviewer TEXT NOT NULL, decision TEXT NOT NULL CHECK(decision IN ('approved','rejected')),
+    rationale TEXT NOT NULL, ticket_ref TEXT, created_at TEXT NOT NULL)"""
 _DDL = (
     "CREATE TABLE repository (id TEXT PRIMARY KEY NOT NULL)",
     "CREATE TABLE commits (sha TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL)",
@@ -82,6 +92,7 @@ class StoredComparison:
     report: CompareReport
     options: tuple[bool, bool, bool] = (False, False, False)
     detail_payload: str | None = None
+    checkout: str | None = None
 
 
 class ReportArchive:
@@ -90,9 +101,10 @@ class ReportArchive:
     def __init__(self, path: Path) -> None:
         self.path = path.absolute()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, write: bool = False) -> sqlite3.Connection:
         _check_aliases(self.path)
-        db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)
+        mode = "rw" if write else "ro"
+        db = sqlite3.connect(self.path.as_uri() + f"?mode={mode}", uri=True)
         try:
             db.execute("PRAGMA trusted_schema=OFF")
             if db.execute("PRAGMA user_version").fetchone()[0] != _VERSION:
@@ -129,7 +141,55 @@ class ReportArchive:
                 detail = db.execute(
                     "SELECT payload FROM report_details WHERE report_id=?", (report_id,)
                 ).fetchone()
-            return StoredComparison(payload, report, options, str(detail[0]) if detail else None)
+            origin = None
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='report_origins'"
+            ).fetchone():
+                origin = db.execute(
+                    "SELECT checkout FROM report_origins WHERE report_id=?", (report_id,)
+                ).fetchone()
+            return StoredComparison(
+                payload, report, options, str(detail[0]) if detail else None,
+                str(origin[0]) if origin else None,
+            )
+
+    def signoffs(self, report: CompareReport) -> list[Signoff]:
+        with closing(self._connect()) as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gate_signoffs'"
+            ).fetchone():
+                return []
+            rows = db.execute(
+                "SELECT * FROM gate_signoffs WHERE report_id=? AND repository_id=? "
+                "AND merge_base_sha=? AND head_sha=? ORDER BY sequence",
+                (str(report.report_id), report.repository_id, report.merge_base_sha,
+                 report.head_sha),
+            )
+            names = [column[0] for column in rows.description]
+            return [Signoff.model_validate(dict(zip(names, row, strict=True))) for row in rows]
+
+    def record_signoff(
+        self, report: CompareReport, request: SignoffRequest, now: datetime,
+    ) -> None:
+        if report.head_sha is None:
+            raise HistoryError("Working-tree previews cannot receive sign-off")
+        with closing(self._connect(write=True)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT payload FROM reports WHERE report_id=? AND expires_at>?",
+                (str(report.report_id), int(now.timestamp())),
+            ).fetchone()
+            if row is None or self._validate(db, str(report.report_id), row[0]) != report:
+                raise HistoryError("The stored report is no longer available for sign-off")
+            db.execute(_SIGNOFFS)
+            db.execute(
+                "INSERT INTO gate_signoffs (report_id,gate_id,repository_id,merge_base_sha,"
+                "head_sha,reviewer,decision,rationale,ticket_ref,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (str(report.report_id), request.gate_id, report.repository_id,
+                 report.merge_base_sha, report.head_sha, request.reviewer, request.decision,
+                 request.rationale, request.ticket_ref, now.isoformat()),
+            )
 
     def list_reports(self, now: int, limit: int) -> list[CompareReport]:
         with closing(self._connect()) as db:
@@ -257,6 +317,10 @@ class HistoryIndex:
             raise HistoryError("History report belongs to a different repository")
         with closing(self._connect()) as db, db:
             db.execute("INSERT INTO reports VALUES (?,?,?)", (report_id, expires_at, payload))
+            db.execute(_REPORT_ORIGINS)
+            db.execute(
+                "INSERT INTO report_origins VALUES (?,?)", (report_id, str(self.reader.root))
+            )
             if options is not None:
                 db.execute(_REPORT_OPTIONS)
                 db.execute("INSERT INTO report_options VALUES (?,?,?,?)", (report_id, *options))

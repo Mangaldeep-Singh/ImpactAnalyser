@@ -19,6 +19,14 @@ from pydantic import (
 )
 
 from impactanalyser.agents import Synthesis, synthesize
+from impactanalyser.governance import (
+    GateReview,
+    Signoff,
+    SignoffLedger,
+    SignoffRequest,
+    in_scope_gate,
+    scope_paths,
+)
 from impactanalyser.history.callers import CallerReport, read_callers
 from impactanalyser.history.comparison import compare_repository, persist_comparison
 from impactanalyser.history.git_reader import GitReader, HistoryError
@@ -131,25 +139,35 @@ class ReportDetail(ReportEnrichment):
 
 
 def group_gates(report: CompareReport, plan: MigrationPlan) -> GroupedGates:
-    scoped_paths = {
-        path for change in report.files for path in (change.old_path, change.new_path) if path
-    } | {e.file for finding in report.findings for e in finding.evidence}
-    if report.graph:
-        scoped_paths.update(node.file for node in report.graph.nodes)
-    scoped_paths.update(item.file for item in report.safe_additions)
+    scoped_paths = scope_paths(report)
     in_scope: list[GateDetail] = []
     baseline: list[GateDetail] = []
     for gate in plan.manual_gates:
         pointer = gate.evidence_id or ""
-        if pointer.startswith("/diagnostics/"):
-            diagnostic = report.diagnostics[int(pointer.rsplit("/", 1)[1])]
-            destination = in_scope if diagnostic.file in scoped_paths else baseline
-            destination.append(GateDetail(gate=gate, diagnostic=diagnostic))
-        elif pointer:
-            in_scope.append(GateDetail(gate=gate))
-        else:
-            baseline.append(GateDetail(gate=gate))
+        diagnostic = (
+            report.diagnostics[int(pointer.rsplit("/", 1)[1])]
+            if pointer.startswith("/diagnostics/") else None
+        )
+        destination = (
+            in_scope if in_scope_gate(report, gate.evidence_id, scoped_paths) else baseline
+        )
+        destination.append(GateDetail(gate=gate, diagnostic=diagnostic))
     return GroupedGates(in_scope=in_scope, baseline=baseline)
+
+
+def _ledger(report: CompareReport, current: bool, audit: list[Signoff]) -> SignoffLedger:
+    latest = {entry.gate_id: entry.decision for entry in audit}
+    gates = group_gates(report, plan_migration(report))
+    return SignoffLedger(
+        report_id=report.report_id, current=current, audit=audit,
+        gates=[
+            GateReview(
+                gate_id=pointer,
+                status=latest.get(pointer, "pending") if current else "stale",
+            )
+            for item in gates.in_scope if (pointer := item.gate.evidence_id) is not None
+        ],
+    )
 
 
 class ReportService:
@@ -253,7 +271,7 @@ class ReportService:
             paths.insert(0, self.report_db)
         return [ReportArchive(path) for path in paths]
 
-    def lookup(self, report_id: UUID) -> StoredComparison | None:
+    def _locate(self, report_id: UUID) -> tuple[ReportArchive, StoredComparison] | None:
         now = int(datetime.now(UTC).timestamp())
         try:
             archives = self._archives()
@@ -261,15 +279,84 @@ class ReportService:
                 raise StoreUnavailable("Report store is unavailable")
             for archive in archives:
                 if stored := archive.lookup(str(report_id), now):
-                    return stored
+                    return archive, stored
         except (HistoryError, OSError, sqlite3.Error) as exc:
             raise StoreUnavailable("Report store is unavailable") from exc
         return None
 
-    def get(self, report_id: UUID) -> ReportDetail | None:
-        stored = self.lookup(report_id)
-        if stored is None:
+    def lookup(self, report_id: UUID) -> StoredComparison | None:
+        located = self._locate(report_id)
+        return located[1] if located else None
+
+    def _report_reader(self, stored: StoredComparison) -> GitReader:
+        if not stored.checkout:
+            raise InvalidComparison("The report has no local checkout recorded")
+        reader = self._reader(stored.checkout)
+        if repository_id(reader) != stored.report.repository_id:
+            raise InvalidComparison("The report checkout no longer matches its repository")
+        return reader
+
+    def _current(self, stored: StoredComparison) -> bool:
+        report = stored.report
+        if not stored.checkout or report.head_sha is None:
+            return False
+        try:
+            reader = self._report_reader(stored)
+            comparison = reader.compare(report.requested_base, report.requested_head)
+            return (comparison.merge_base_sha, comparison.head_sha) == (
+                report.merge_base_sha, report.head_sha,
+            )
+        except (InvalidComparison, HistoryError):
+            return False
+
+    def _audit(self, archive: ReportArchive, stored: StoredComparison) -> SignoffLedger:
+        try:
+            return _ledger(stored.report, self._current(stored), archive.signoffs(stored.report))
+        except (HistoryError, OSError, sqlite3.Error, ValueError) as exc:
+            raise StoreUnavailable("Report sign-off history is unavailable") from exc
+
+    def signoffs(self, report_id: UUID) -> SignoffLedger | None:
+        located = self._locate(report_id)
+        return self._audit(*located) if located else None
+
+    def archived_signoffs(self, report: CompareReport) -> SignoffLedger | None:
+        if not self._archives():
             return None
+        located = self._locate(report.report_id)
+        if located is None:
+            return None
+        archive, stored = located
+        if stored.report != report:
+            raise InvalidComparison("The report differs from the archived comparison")
+        return self._audit(archive, stored)
+
+    def record_signoff(self, report_id: UUID, request: SignoffRequest) -> SignoffLedger | None:
+        located = self._locate(report_id)
+        if located is None:
+            return None
+        archive, stored = located
+        ledger = self._audit(archive, stored)
+        if not ledger.current:
+            raise InvalidComparison("Sign-off requires a current committed comparison")
+        if not any(gate.gate_id == request.gate_id for gate in ledger.gates):
+            raise InvalidComparison("Gate is not an in-scope sign-off item for this report")
+        try:
+            reader = self._report_reader(stored)
+            if any(
+                archive.path.resolve().is_relative_to(root.resolve())
+                for root in (reader.root, reader.git_dir, reader.common_dir)
+            ):
+                raise StoreUnavailable("The sign-off store must be outside the scanned checkout")
+            archive.record_signoff(stored.report, request, datetime.now(UTC))
+        except (HistoryError, OSError, sqlite3.Error) as exc:
+            raise StoreUnavailable("Report sign-off could not be stored") from exc
+        return self._audit(archive, stored)
+
+    def get(self, report_id: UUID) -> ReportDetail | None:
+        located = self._locate(report_id)
+        if located is None:
+            return None
+        archive, stored = located
         try:
             if stored.detail_payload is None:
                 detail = self._detail(stored.report, stored.options)
@@ -278,6 +365,16 @@ class ReportService:
                 detail = ReportDetail(report=stored.report, **enrichment.model_dump())
         except ValueError as exc:
             raise StoreUnavailable("Report store is unavailable") from exc
+        if (
+            stored.checkout
+            and detail.verification is not None
+            and detail.migration_plan is not None
+        ):
+            detail = detail.model_copy(update={
+                "verification": verify_migration(
+                    stored.report, detail.migration_plan, ledger=self._audit(archive, stored),
+                ),
+            })
         detail._stored_payload = stored.payload
         return detail
 
@@ -307,5 +404,7 @@ class ReportService:
             synthesis=synthesis,
             gates=group_gates(report, plan),
             migration_plan=plan if options[1] else None,
-            verification=verify_migration(report, plan) if options[2] else None,
+            verification=verify_migration(
+                report, plan, ledger=_ledger(report, report.head_sha is not None, []),
+            ) if options[2] else None,
         )

@@ -20,6 +20,7 @@ from impactanalyser.api.service import (
     StoreUnavailable,
     canonical_report_id,
 )
+from impactanalyser.governance import SignoffLedger, SignoffRequest
 from impactanalyser.history.callers import CallerReport
 from impactanalyser.history.models import BlastRadius, HistoryRecord
 from impactanalyser.languages.registry import RepositoryProfile
@@ -99,5 +100,19 @@ def create_app(service: ReportService | None = None) -> FastAPI:
     @app.get("/v1/reports/{report_id}/gates", response_model=GroupedGates)
     def manual_gates(report_id: str) -> GroupedGates:
         return report_details(report_id).gates
+
+    @app.get("/api/v1/reports/{report_id}/signoffs", response_model=SignoffLedger)
+    def get_signoffs(report_id: str) -> SignoffLedger:
+        ledger = reports.signoffs(_uuid(report_id))
+        if ledger is None:
+            raise HTTPException(404, "Report not found")
+        return ledger
+
+    @app.post("/api/v1/reports/{report_id}/signoffs", response_model=SignoffLedger, status_code=201)
+    def record_signoff(report_id: str, request: SignoffRequest) -> SignoffLedger:
+        ledger = reports.record_signoff(_uuid(report_id), request)
+        if ledger is None:
+            raise HTTPException(404, "Report not found")
+        return ledger
 
     return app

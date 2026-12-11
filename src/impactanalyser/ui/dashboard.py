@@ -14,6 +14,7 @@ from impactanalyser.api.service import (
     canonical_report_id,
 )
 from impactanalyser.core.models import Certainty, DependencyEdge
+from impactanalyser.governance import Decision, GateStatus, SignoffRequest
 from impactanalyser.history.callers import CallerReport
 from impactanalyser.history.models import SourceFindingEvidence
 from impactanalyser.languages.registry import REGISTRY, RepositoryProfile
@@ -364,7 +365,7 @@ def _blast_radius(detail: ReportDetail) -> None:
                 _evidence(item)
 
 
-def _gate_rows(gates: list[GateDetail]) -> None:
+def _gate_rows(gates: list[GateDetail], statuses: dict[str, GateStatus] | None = None) -> None:
     if not gates:
         st.caption("No matching manual-review gates.")
         return
@@ -376,6 +377,7 @@ def _gate_rows(gates: list[GateDetail]) -> None:
                 "File": row.diagnostic.file if row.diagnostic else "",
                 "Line": row.diagnostic.line if row.diagnostic else None,
                 "Reason": row.diagnostic.reason if row.diagnostic else row.gate.reason,
+                **({"Status": statuses.get(row.gate.evidence_id or "", "")} if statuses else {}),
             }
             for row in gates
         ],
@@ -383,9 +385,54 @@ def _gate_rows(gates: list[GateDetail]) -> None:
     )
 
 
-def _gates(detail: ReportDetail) -> None:
+def _gates(service: ReportService, detail: ReportDetail) -> None:
     st.subheader(f"In-scope changed-target gates · {len(detail.gates.in_scope)}")
-    _gate_rows(detail.gates.in_scope)
+    report_id = detail.report.report_id
+    ledger = None
+    if detail.gates.in_scope:
+        try:
+            ledger = service.signoffs(report_id)
+        except StoreUnavailable:
+            st.caption("The sign-off ledger is unavailable.")
+    _gate_rows(detail.gates.in_scope, {row.gate_id: row.status for row in ledger.gates}
+               if ledger else None)
+    if ledger is not None:
+        if ledger.current and ledger.gates:
+            with st.form(f"signoff-{report_id}", clear_on_submit=True):
+                gate_id = st.selectbox("Manual gate", [row.gate_id for row in ledger.gates])
+                reviewer = st.text_input("Reviewer", max_chars=128)
+                decision: Decision = st.selectbox("Decision", ["approved", "rejected"])
+                rationale = st.text_area("Rationale", max_chars=4000)
+                ticket = st.text_input("Ticket reference (optional)", max_chars=200)
+                submitted = st.form_submit_button("Record sign-off")
+            if submitted and gate_id:
+                try:
+                    service.record_signoff(report_id, SignoffRequest(
+                        gate_id=gate_id, reviewer=reviewer, decision=decision,
+                        rationale=rationale, ticket_ref=ticket or None,
+                    ))
+                    st.session_state["active_report"] = service.get(report_id)
+                except (InvalidComparison, StoreUnavailable) as exc:
+                    st.error(str(exc))
+                except ValueError:
+                    st.error("Provide a reviewer and a rationale.")
+                else:
+                    st.rerun()
+        else:
+            st.caption("Sign-off requires a current committed comparison.")
+        if ledger.audit:
+            with st.expander("Sign-off audit history"):
+                st.dataframe(
+                    [
+                        {
+                            "Gate": entry.gate_id, "Reviewer": entry.reviewer,
+                            "Decision": entry.decision, "Rationale": entry.rationale,
+                            "Ticket": entry.ticket_ref, "UTC": entry.created_at.isoformat(),
+                        }
+                        for entry in reversed(ledger.audit)
+                    ],
+                    hide_index=True,
+                )
     with st.expander(f"Repo-wide baseline diagnostics · {len(detail.gates.baseline)}"):
         term = st.text_input("Filter baseline by rule, path, or reason").casefold()
         _gate_rows(
@@ -491,7 +538,7 @@ def main() -> None:
     with graph:
         _blast_radius(detail)
     with gates:
-        _gates(detail)
+        _gates(service, detail)
     with brief:
         _synthesis(detail)
     with migration:

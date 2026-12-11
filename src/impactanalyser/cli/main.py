@@ -11,6 +11,7 @@ from typing import Annotated
 import typer
 
 from impactanalyser import __version__
+from impactanalyser.gates_cli import app as gates_app
 from impactanalyser.history.callers import lookup_callers
 from impactanalyser.history.cli import app as history_app
 from impactanalyser.history.git_reader import HistoryError
@@ -24,6 +25,7 @@ app = typer.Typer(no_args_is_help=True, help="Analyze the impact of software cha
 app.add_typer(history_app, name="history")
 app.add_typer(agents_app, name="agents")
 app.add_typer(migration_app, name="migration")
+app.add_typer(gates_app, name="gates")
 
 
 class OutputFormat(StrEnum):

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from impactanalyser.agents import Synthesis, validate_synthesis
 from impactanalyser.core.models import Certainty
+from impactanalyser.governance import SignoffLedger, in_scope_gate, scope_paths
 from impactanalyser.history.models import CompareReport, HistoryRecord, ImpactFinding
 
 
@@ -54,7 +55,7 @@ class Check(HistoryRecord):
 class VerificationReport(HistoryRecord):
     schema_version: Literal["1.0"] = "1.0"
     report_id: UUID
-    status: Literal["passed", "failed", "manual_review", "pending"]
+    status: Literal["passed", "failed", "manual_review", "pending", "ready"]
     checks: tuple[Check, ...]
 
 
@@ -267,7 +268,8 @@ def _report_digest(report: CompareReport) -> str:
 
 
 def verify_migration(
-    report: CompareReport, plan: MigrationPlan, observed: CompareReport | None = None
+    report: CompareReport, plan: MigrationPlan, observed: CompareReport | None = None,
+    *, ledger: SignoffLedger | None = None,
 ) -> VerificationReport:
     """Check plan integrity and optional post-change comparator evidence."""
     valid_refs = {f"/findings/{i}" for i in range(len(report.findings))}
@@ -281,6 +283,8 @@ def verify_migration(
             detail="Verify the plan, phases and review gates against the input report.",
         )
     ]
+    if valid and ledger is not None:
+        return _verify_release(report, plan, checks, ledger, observed)
     if valid:
         checks.extend(
             Check(
@@ -322,6 +326,53 @@ def verify_migration(
     else:
         status = "passed"
     return VerificationReport(report_id=report.report_id, status=status, checks=tuple(checks))
+
+
+def _verify_release(
+    report: CompareReport, plan: MigrationPlan, checks: list[Check],
+    ledger: SignoffLedger, observed: CompareReport | None,
+) -> VerificationReport:
+    current = (
+        ledger.current and ledger.report_id == report.report_id and report.head_sha is not None
+    )
+    checks.append(Check(
+        name="preflight.revision_pair",
+        status="passed" if current else "manual",
+        detail="Reconfirm the base and target refs before release sign-off.",
+    ))
+    if any(finding.certainty == Certainty.CONFIRMED for finding in report.findings):
+        checks.append(Check(
+            name="preflight.confirmed_impacts", status="manual",
+            detail="Resolve the remaining confirmed findings before release.",
+        ))
+    latest = {
+        entry.gate_id: entry.decision for entry in ledger.audit
+        if entry.report_id == report.report_id
+        and (entry.repository_id, entry.merge_base_sha, entry.head_sha)
+        == (report.repository_id, report.merge_base_sha, report.head_sha)
+    }
+    paths = scope_paths(report)
+    for gate in plan.manual_gates:
+        if not in_scope_gate(report, gate.evidence_id, paths):
+            continue
+        decision = latest.get(gate.evidence_id or "", "pending") if current else "stale"
+        status: Literal["passed", "failed", "manual"] = "manual"
+        if decision in {"approved", "rejected"}:
+            status = "passed" if decision == "approved" else "failed"
+        checks.append(Check(
+            name="preflight.manual_review", status=status,
+            detail=f"Manual gate is {decision}.", evidence_id=gate.evidence_id,
+        ))
+    if observed is not None:
+        checks.append(_observe(report, plan, observed))
+    result: Literal["ready", "failed", "manual_review"]
+    if any(check.status == "failed" for check in checks):
+        result = "failed"
+    elif any(check.status in {"manual", "pending"} for check in checks):
+        result = "manual_review"
+    else:
+        result = "ready"
+    return VerificationReport(report_id=report.report_id, status=result, checks=tuple(checks))
 
 
 def _observe(report: CompareReport, plan: MigrationPlan, observed: CompareReport | None) -> Check:
