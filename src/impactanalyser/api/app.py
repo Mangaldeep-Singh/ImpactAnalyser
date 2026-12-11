@@ -20,6 +20,8 @@ from impactanalyser.api.service import (
     StoreUnavailable,
     canonical_report_id,
 )
+from impactanalyser.export.evidence import EvidenceDiff
+from impactanalyser.export.executive import ExecutiveFormat
 from impactanalyser.governance import SignoffLedger, SignoffRequest
 from impactanalyser.history.callers import CallerReport
 from impactanalyser.history.models import BlastRadius, HistoryRecord
@@ -114,5 +116,33 @@ def create_app(service: ReportService | None = None) -> FastAPI:
         if ledger is None:
             raise HTTPException(404, "Report not found")
         return ledger
+
+    @app.get("/api/v1/reports/{report_id}/evidence-diff", response_model=EvidenceDiff)
+    def report_evidence(
+        report_id: str,
+        path: str = Query(min_length=1, max_length=4096),
+        line: int = Query(default=1, ge=1, le=10_000_000),
+        radius: int = Query(default=5, ge=0, le=20),
+    ) -> EvidenceDiff:
+        result = reports.evidence(_uuid(report_id), path, line, radius)
+        if result is None:
+            raise HTTPException(404, "Report not found")
+        return result
+
+    @app.get("/api/v1/reports/{report_id}/export")
+    def export_report(report_id: str, format: ExecutiveFormat) -> Response:
+        identity = _uuid(report_id)
+        content = reports.export(identity, format)
+        if content is None:
+            raise HTTPException(404, "Report not found")
+        html = format == ExecutiveFormat.HTML
+        suffix = "html" if html else "md"
+        return Response(
+            content, media_type="text/html" if html else "text/markdown",
+            headers={
+                "Content-Disposition": f'attachment; filename="impact-{identity}.{suffix}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     return app

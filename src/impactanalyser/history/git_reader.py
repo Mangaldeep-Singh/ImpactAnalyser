@@ -150,16 +150,17 @@ class GitReader:
             .splitlines()
         )
 
-    def tree_files(self, sha: str) -> list[tuple[str, str, str, int]]:
+    def tree_files(self, sha: str, *, path: str | None = None) -> list[tuple[str, str, str, int]]:
         """List tracked entries without consulting the index, attributes or checkout."""
-        raw = self._git("ls-tree", "-rlz", self.resolve(sha))
+        args = ("--", path) if path is not None else ()
+        raw = self._git("ls-tree", "-rlz", self.resolve(sha), *args)
         entries = []
         for record in raw.split(b"\0"):
             if record:
-                header, path = record.split(b"\t", 1)
+                header, raw_path = record.split(b"\t", 1)
                 mode, _, oid, size = header.decode("ascii").split()
                 entries.append(
-                    (_decode_utf8_path(path), mode, oid, 0 if size == "-" else int(size))
+                    (_decode_utf8_path(raw_path), mode, oid, 0 if size == "-" else int(size))
                 )
         return sorted(entries)
 

@@ -19,19 +19,25 @@ from impactanalyser.languages.registry import (
 )
 
 
-def local_source(root: Path, name: str, limit: int) -> bytes:
+def source_path(name: str) -> PurePosixPath:
     relative = PurePosixPath(name)
     if (
         not relative.parts
         or relative.is_absolute()
         or any(
-            part in {".", ".."} or part.casefold() == ".git" or ":" in part or "\\" in part
-            for part in relative.parts
+            part in {"", ".", ".."} or part.casefold() == ".git"
+            or any(character in part for character in (":", "\\", "\0"))
+            or (os.name == "nt" and part.endswith((" ", ".")))
+            for part in name.split("/")
         )
     ):
         raise HistoryError("Invalid repository source path")
+    return relative
+
+
+def local_source(root: Path, name: str, limit: int) -> bytes:
     path = root
-    for part in relative.parts:
+    for part in source_path(name).parts:
         path /= part
         info = path.lstat()
         if stat.S_ISLNK(info.st_mode) or path.is_junction():
@@ -59,6 +65,13 @@ def working_snapshot(
     *,
     languages: Collection[str] | None = None,
 ) -> tuple[SourceSnapshot, list[FileDelta], str]:
+    context, issues, files, digest = capture_working_tree(reader, base_sha)
+    return analyze_snapshot(context, issues, languages=languages), files, digest
+
+
+def capture_working_tree(
+    reader: GitReader, base_sha: str,
+) -> tuple[dict[str, str], list[Diagnostic], list[FileDelta], str]:
     base = {
         name: oid
         for name, mode, oid, _ in tree_entries(reader, base_sha)
@@ -117,4 +130,4 @@ def working_snapshot(
                 old_path=name if old else None, new_path=name if kind != "D" else None,
                 old_blob=old, new_blob=None,
             ))
-    return analyze_snapshot(context, issues, languages=languages), files, digest.hexdigest()
+    return context, issues, files, digest.hexdigest()

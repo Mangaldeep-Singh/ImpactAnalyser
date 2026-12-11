@@ -14,6 +14,7 @@ from impactanalyser.api.service import (
     canonical_report_id,
 )
 from impactanalyser.core.models import Certainty, DependencyEdge
+from impactanalyser.export.executive import ExecutiveFormat, render_executive
 from impactanalyser.governance import Decision, GateStatus, SignoffRequest
 from impactanalyser.history.callers import CallerReport
 from impactanalyser.history.models import SourceFindingEvidence
@@ -275,7 +276,7 @@ def _consumer_filters(rows: list[ImpactRow], *, graph: bool = False) -> tuple[st
     return layer or "", language or ""
 
 
-def _blast_radius(detail: ReportDetail) -> None:
+def _blast_radius(service: ReportService, detail: ReportDetail) -> None:
     report = detail.report
     rows = impacts(report)
     targets = sorted({row.finding.target_id for row in rows})
@@ -352,6 +353,7 @@ def _blast_radius(detail: ReportDetail) -> None:
             _evidence(writer.evidence)
     for item in row.finding.evidence:
         _evidence(item)
+    _source_context(service, detail, row)
     st.subheader("Dependency hops")
     if not row.hops:
         st.caption("No hop paths were stored for this finding.")
@@ -363,6 +365,54 @@ def _blast_radius(detail: ReportDetail) -> None:
             st.text(f"{hop.target_id} ← {hop.source_id}")
             for item in hop.evidence:
                 _evidence(item)
+
+
+def _source_context(service: ReportService, detail: ReportDetail, row: ImpactRow) -> None:
+    with st.expander("Source context and base-vs-head diff"):
+        choices = {(span.file, span.line) for span in row.finding.evidence}
+        choices.update((span.file, span.line) for hop in row.hops for span in hop.evidence)
+        if row.finding.writer:
+            writer = row.finding.writer.evidence
+            choices.add((writer.file, writer.line))
+        selected = st.selectbox(
+            "Evidence location", sorted(choices),
+            format_func=lambda value: f"{value[0]}:{value[1]}",
+        )
+        if not selected or not st.toggle("Load source context", key=f"context-{row.finding_id}"):
+            return
+        try:
+            result = service.evidence(detail.report.report_id, selected[0], selected[1], 5)
+        except (InvalidComparison, StoreUnavailable) as exc:
+            st.error(str(exc))
+            return
+        if result is None:
+            st.info("The stored report is unavailable.")
+            return
+        for context in (result.base, result.head):
+            st.text(f"{context.revision.title()} · {context.path} · {context.status}")
+            if context.lines:
+                st.code("\n".join(f"{line.line}: {line.text}" for line in context.lines))
+        if result.diff:
+            st.code(result.diff, language="diff")
+        elif not result.truncated:
+            st.caption("No source diff is available for this location.")
+        if result.truncated:
+            st.caption("The diff exceeded the display bounds. Use the source context for review.")
+
+
+def _downloads(service: ReportService, detail: ReportDetail) -> None:
+    try:
+        ledger = service.signoffs(detail.report.report_id)
+    except StoreUnavailable:
+        ledger = None
+    for format, label, suffix, mime in (
+        (ExecutiveFormat.MARKDOWN, "Markdown", "md", "text/markdown"),
+        (ExecutiveFormat.HTML, "HTML", "html", "text/html"),
+    ):
+        st.download_button(
+            f"Download {label} report", render_executive(detail, format, ledger),
+            file_name=f"impact-{detail.report.report_id}.{suffix}", mime=mime, on_click="ignore",
+        )
 
 
 def _gate_rows(gates: list[GateDetail], statuses: dict[str, GateStatus] | None = None) -> None:
@@ -527,6 +577,7 @@ def main() -> None:
         st.info("Run a comparison or load a stored report to inspect its impact.")
         return
     _summary(detail)
+    _downloads(service, detail)
     graph, gates, brief, migration = st.tabs(
         [
             "Blast radius & code",
@@ -536,7 +587,7 @@ def main() -> None:
         ]
     )
     with graph:
-        _blast_radius(detail)
+        _blast_radius(service, detail)
     with gates:
         _gates(service, detail)
     with brief:

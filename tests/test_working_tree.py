@@ -101,6 +101,11 @@ def test_preview_interfaces(dirty_repository, tmp_path, monkeypatch):
     next(button for button in ui.button if button.label == "Run comparison").click().run()
     assert not ui.exception and not ui.error
     assert any("Working-tree preview" in warning.value for warning in ui.warning)
+    identity = response.json()["report"]["report_id"]
+    endpoint = f"/api/v1/reports/{identity}/evidence-diff"
+    assert client.get(endpoint, params={"path": "db.sql"}).status_code == 200
+    (repo / "db.sql").write_text("CREATE TABLE public.inventory (id int, new_code text);")
+    assert client.get(endpoint, params={"path": "db.sql"}).status_code == 400
 
 
 def test_local_source_rejects_unsafe_paths_and_oversized_files(tmp_path):

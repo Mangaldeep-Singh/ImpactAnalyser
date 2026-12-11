@@ -11,6 +11,7 @@ from typing import Annotated
 import typer
 
 from impactanalyser import __version__
+from impactanalyser.export.cli import export_report
 from impactanalyser.gates_cli import app as gates_app
 from impactanalyser.history.callers import lookup_callers
 from impactanalyser.history.cli import app as history_app
@@ -26,6 +27,7 @@ app.add_typer(history_app, name="history")
 app.add_typer(agents_app, name="agents")
 app.add_typer(migration_app, name="migration")
 app.add_typer(gates_app, name="gates")
+app.command("export")(export_report)
 
 
 class OutputFormat(StrEnum):

@@ -19,6 +19,8 @@ from pydantic import (
 )
 
 from impactanalyser.agents import Synthesis, synthesize
+from impactanalyser.export.evidence import EvidenceDiff, evidence_diff
+from impactanalyser.export.executive import ExecutiveFormat, render_executive
 from impactanalyser.governance import (
     GateReview,
     Signoff,
@@ -351,6 +353,22 @@ class ReportService:
         except (HistoryError, OSError, sqlite3.Error) as exc:
             raise StoreUnavailable("Report sign-off could not be stored") from exc
         return self._audit(archive, stored)
+
+    def evidence(self, report_id: UUID, path: str, line: int, radius: int) -> EvidenceDiff | None:
+        stored = self.lookup(report_id)
+        if stored is None:
+            return None
+        try:
+            return evidence_diff(self._report_reader(stored), stored.report, path, line, radius)
+        except (HistoryError, OSError) as exc:
+            message = str(exc) if isinstance(exc, HistoryError) else "Evidence is unavailable"
+            raise InvalidComparison(message) from exc
+
+    def export(self, report_id: UUID, format: ExecutiveFormat) -> str | None:
+        detail = self.get(report_id)
+        if detail is None:
+            return None
+        return render_executive(detail, format, self.signoffs(report_id))
 
     def get(self, report_id: UUID) -> ReportDetail | None:
         located = self._locate(report_id)
