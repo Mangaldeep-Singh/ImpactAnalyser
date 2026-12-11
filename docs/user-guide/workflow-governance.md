@@ -54,7 +54,7 @@ reports without recorded local checkout provenance require a fresh
 comparison before sign-off. Reviewer identifiers are supplied by local
 operators. Restrict access to the local service and its SQLite store.
 
-With verification enabled, **Ready** means the release preflight passed
+With verification enabled, **ready** means the release preflight passed
 for the current committed pair, no confirmed breaks remain, and all
 in-scope gates have been approved. Rejections fail verification. Baseline
 diagnostics remain visible. Global analysis gaps and explicitly filtered
@@ -64,7 +64,7 @@ separate step.
 ## Inspect source and export a report
 
 In **Impacted existing code**, select a finding, expand **Source context
-and base-vs-head diff**, choose its evidence location, and turn on
+and base-vs-head diff**, choose an **Evidence location**, and turn on
 **Load source context**. The viewer reads bounded source lines from each
 revision and shows a unified diff when one is available. For previews, it
 checks that the working tree still matches the captured fingerprint.

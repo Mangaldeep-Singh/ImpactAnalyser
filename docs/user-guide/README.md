@@ -1,15 +1,19 @@
 # ImpactAnalyser user guide
 
-ImpactAnalyser compares committed Git revisions and traces observed changes
+ImpactAnalyser compares committed Git revisions or previews a working tree and traces observed changes
 to existing consumers. Inspect findings in the CLI, through the local API,
 or in the dashboard. Use the reported source spans and dependency paths to
 decide what to examine before deployment.
 
 ## Guide index
 
+The [complete user manual](complete-manual.md) is the primary reference for
+installation, features, CLI and HTTP contracts, dashboard controls, and
+report interpretation.
+
 | Guide | Use it to |
 |---|---|
-| [Installation and feature reference](reference.md) | Install, launch, and look up every CLI command and HTTP endpoint. |
+| [Installation and feature reference](reference.md) | Install and launch the local tools and find command examples. |
 | [Dashboard walkthrough](walkthrough.md) | Compare refs, explore the graph and evidence, and reload a report. Includes eight real captures. |
 | [Dashboard labels and suggested actions](dashboard-labels.md) | Decode each control, counter, table and expandable section, with what to check next. |
 | [Output interpretation](outputs.md) | Read report fields, certainty, provenance, blind spots, claims, and verification results. |

@@ -4,6 +4,8 @@
 
 The captions below describe actual ClearLedger comparisons from the local
 dashboard. Counts apply to the captured revisions and report configuration.
+The [complete manual](complete-manual.md#4-streamlit-dashboard) documents
+current controls added after these captures.
 
 ## 1. Run a comparison
 
@@ -42,7 +44,7 @@ Filter the impacted code table using **Certainty**, **Application or file
 path** and **Target symbol**. The application/path field matches a
 case-insensitive substring. Choose **Inspect a finding** by its consumer and
 pointer. Read the rule, confidence, revision, file and line, adapter, and
-snippet. Expand the individual **Dependency hops** to follow each witnessed
+snippet. Under **Dependency hops**, expand **Hop {index} · {relationship} · {certainty}** to follow each witnessed
 step. The arrow in an evidence row points from the consumer toward what it
 depends on. Older reports may display findings with no stored hop paths.
 
@@ -51,8 +53,8 @@ depends on. Older reports may display findings with no stored hop paths.
 ## 4. Triage uncertainties and gates
 
 Open **Manual-review gates**. The first table contains gates attached to
-changed or impacted paths, plus finding-linked gates. Expand **Repo-wide
-baseline diagnostics** for out-of-scope coverage detail. Enter a term in
+changed or impacted paths, plus finding-linked gates. Expand
+**Repo-wide baseline diagnostics · {count}** for out-of-scope coverage detail. Enter a term in
 **Filter baseline by rule, path, or reason** to reduce the baseline table.
 The banner counts diagnostic rows, while the tab counts manual-gate rows.
 The latter can also contain finding or generic readiness gates.

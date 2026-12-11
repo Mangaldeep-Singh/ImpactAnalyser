@@ -1,29 +1,33 @@
 # Dashboard labels and suggested actions
 
-Use this page beside the [visual walkthrough](walkthrough.md). The
+Use this quick reference beside the [visual walkthrough](walkthrough.md).
+The [complete manual](complete-manual.md#4-streamlit-dashboard) includes
+every current control and expander. The
 [output manual](outputs.md) covers the corresponding JSON fields.
 
 ## Sidebar inputs
 
 | Label | What it tells you or controls | What to do |
 |---|---|---|
-| **Workflow** | **New comparison** analyses committed revisions. **Load report** reads a saved SQLite report. **Look up callers** shows static call sites at a single committed ref. | Run again when a ref moves. Reload by ID to revisit a specific comparison. For a callable before or after a change, select that revision in caller lookup. |
+| **Workflow** | **New comparison** compares committed revisions or previews the working tree. **Load report** reads a saved SQLite report. **Look up callers** shows static call sites at a single committed ref. | Run again when a ref moves. Reload by ID to revisit a specific comparison. For a callable before or after a change, select that revision in caller lookup. |
 | **Local repository path** | Git checkout to analyse, under the configured allowed root. | Enter `D:\Build_with_codex\ClearLedger` to reproduce the examples. |
-| **Base branch or ref** | Baseline selector. The comparison uses its common merge base with the target. | Enter `main`. Confirm the resolved base shown beneath the result heading. |
+| **Base branch or ref** | Baseline selector. Committed mode uses its common merge base with the target. Preview mode uses this ref directly. | Enter `main`. Confirm the resolved base shown beneath the result heading. |
+| **Preview uncommitted local changes (working tree)** | Reads saved files on disk and disables the target-ref field. | Save your editor changes first. Use a committed comparison for release sign-off. |
 | **Target branch or ref** | Head selector inside that repository. | Enter `feature/remove-legacy-risk-code`, `HEAD`, or a commit SHA. A Windows path belongs in **Local repository path**. |
 | **Offline AI synthesis** | Attaches the local grounded risk brief. | Enable it for a cited summary of the deterministic findings and diagnostics. |
 | **Migration planning** | Attaches rollout steps and rollback triggers. | Enable it when deciding how to sequence a change. |
 | **Structural verification** | Attaches validation of the report and plan contract and requests the plan. | Enable it to see passed, pending and manual checks. |
 | **Languages to analyze** | Shows supported families found at the target revision, with file counts. | Keep the default selection for broad coverage. Deselect a family for a scoped run and review the resulting coverage diagnostics. |
 | **Refresh languages** | Reads the selected repository and refs again. | Refresh after a branch moves or a new family is committed. |
-| **Run comparison** | Reads the selected commits and stores the result. | Wait for the spinner to disappear and confirm the report heading and resolved SHAs. An invalid submission clears the previous result. |
+| **Run comparison** | Reads the selected commits or working tree and stores the result. | Wait for the spinner to disappear and confirm the report heading and resolved SHAs or fingerprint. An invalid submission clears the previous result. |
 | **Recent comparisons**, **Or enter report ID**, **Load report** | Select a saved comparison or supply its lowercase UUID. A typed ID takes precedence. | Use the ID to share a reference within the same local store. Compare again if the report has expired. |
 
 ## Summary banner
 
 The heading identifies the requested base and target. **Head** and **Base**
-identify the analysed commits, with **Base** showing the effective merge
-base. **Report** is the stored run ID. **Coverage** is `complete` or
+identify the analysed commits, with **Base** showing the effective base.
+A working-tree report shows **Fingerprint** in place of **Head**.
+**Report** is the stored run ID. **Coverage** is `complete` or
 `partial` relative to the implemented analysis. Partial coverage means
 some constructs or dependencies could not be resolved. Open the gate
 tables to see where and why.
@@ -35,7 +39,7 @@ tables to see where and why.
 | **Safe additions** | Changes with positive additive proof, such as a supported nullable-column addition. | Open the addition evidence and check whether any manual gates still need attention. |
 | **Changed-scope unknowns** | In-scope diagnostic rows plus findings whose certainty is unknown. Scope includes changed paths and paths witnessed by impact evidence. | Start with the in-scope gates. Prioritize the ones that can affect the target or its consumers. |
 | **Baseline diagnostics** | Out-of-scope diagnostic rows. Base and head may each contribute a row for the same underlying issue. | Filter by rule or path to recover relevant context. Keep unrelated gaps separate from the change decision. |
-| **Verification** | Overall structural verification status, or **Not requested**. | For **manual review**, gather human evidence. For **pending**, supply the outstanding observation. For **failed**, fix the failing check. **Passed** applies to the checks actually evaluated. |
+| **Verification** | Overall structural verification status, or **Not requested**. | For **manual review**, gather human evidence. For **pending**, supply the outstanding observation. For **failed**, fix the failing check. **passed** or **ready** applies to the checks evaluated and the recorded evidence. |
 
 The guide screenshots capture an earlier build. **Unknown blind spots** was
 a combined count. In the captured ClearLedger example, the banner separates the 395
@@ -44,31 +48,33 @@ The gate totals are 197 and 201 because they can also include finding-linked
 and general review gates. An unchanged revision still has 390 baseline
 diagnostic rows and zero changed-scope unknowns in that capture. Current
 totals depend on the selected revisions and available adapter rules.
-**Findings are behavioral reviews** counts callable-body and write-to-read
+**{count} findings are behavioral reviews.** counts callable-body and write-to-read
 findings within the reported totals. Inspect these for possible side effects.
 
-## Blast radius and code
+## Blast radius & code
 
-- **Graph target** selects one changed canonical symbol. The center is the
+- **Graph consumer layer** and **Graph consumer language** narrow the choices
+  in **Graph target**. **Graph target** selects one changed symbol. The center is the
   target and the outer nodes are witnessed consumers. Colors show certainty.
   Hover for symbol, file and certainty or for the edge relationship.
   Pan and zoom for crowded labels. Change Graph target to switch between
   the PostgreSQL risk-tier and Oracle settlement-status dependencies.
-- **Certainty**, **Application or file path**, **Target symbol**, and **Finding kind** filter
+- **Consumer layer**, **Consumer language**, **Certainty**, **Application or file path**,
+  **Target symbol**, and **Finding kind** filter
   the table independently of the graph. Start with **confirmed** and a path
   substring such as `partner-gateway`, then inspect inferred rows.
 - **Finding** is a report-local pointer to the finding. **Consumer** is the
   affected symbol, **File** is its source path, and **Target** is the changed
   symbol. **Inspect a finding** opens the selected row's evidence.
 - **Kind** distinguishes structural changes, removed callable dependencies,
-  callable body reviews, writes that can affect readers, and Python signature
-  compatibility. See the [finding kinds](outputs.md#finding-kinds) for how to
+  callable body reviews, writes that can affect readers, signature
+  compatibility and training-serving skew. See the [finding kinds](complete-manual.md#blast-radius--code) for how to
   act on each one.
 - Evidence shows `base` or `head`, file, line or line range, rule, adapter,
   certainty, and a snippet when available. Read both sides to distinguish
   the original declaration from the surviving consumer or changed
   declaration. **Confidence** is the analyser's score for that finding.
-- **Hop N · relationship · certainty** expands the exact edge evidence.
+- **Hop {index} · {relationship} · {certainty}** expands the exact edge evidence.
   Read `target ← consumer` as the consumer depending on the target. Each hop
   may have its own base and head spans. Inspect the weakest hop before
   acting on a multi-hop finding.
@@ -90,10 +96,11 @@ Choose **Look up callers** and provide the same local repository path as for
 a comparison. **Branch or ref** selects one committed revision. Enter a
 simple name such as `fetch_merchant_exposure`, a qualified Oracle name such
 as `CORE_LEDGER.PKG_AUDIT_LOGGER.LOG_EVENT`, or a canonical or occurrence ID.
-Click **Look up callers**. Resolve an ambiguity with an exact ID.
+Enter it in **Callable name or canonical ID** and click **Look up callers**.
+Resolve an ambiguity with an exact ID.
 
-**Static callers** shows the selected symbol and commit. **Direct call
-sites** expands each immediate caller with the original file, line, rule and
+**Static callers** shows the selected symbol and commit. **Direct call sites · {count}**
+expands each immediate caller with the original file, line, rule and
 snippet. **Inspect a caller path** selects one direct or transitive caller
 and shows its strongest witnessed chain, starting at the target. An inferred
 hop can reflect a typed or locally instantiated Python receiver. Empty
@@ -101,8 +108,9 @@ results indicate that this analysis resolved no static callers at that ref.
 
 ## Manual-review gates
 
-**In-scope changed-target gates** appears first. Expand **Repo-wide baseline
-diagnostics** to see the second table. Its filter searches rule, path, and
+**In-scope changed-target gates · {count}** appears first. Expand
+**Repo-wide baseline diagnostics · {count}** to see the second table.
+**Filter baseline by rule, path, or reason** searches rule, path, and
 reason without changing the report or counts. In either table, scroll
 horizontally to see **Line** and **Reason** when **File** takes most of the
 width.
@@ -113,6 +121,7 @@ width.
 | **Rule** | Machine-readable reason category. A finding-linked or general gate can lack a diagnostic rule. |
 | **File**, **Line** | Where the diagnostic was observed. A blank location means no exact source line was captured for that gate. |
 | **Reason** | Why the analyser left a question open, or what it asks a reviewer to establish. |
+| **Status** | Current ledger state where available for an in-scope gate. |
 
 | Rule from the dashboard | What it means | What to check |
 |---|---|---|
@@ -136,7 +145,7 @@ in that exact report. The omitted counts indicate evidence-budget limits.
 displays why. Use the brief to prioritize what to read. Verify the cited
 evidence before relying on a claim in a release decision.
 
-## Migration and verification
+## Migration & verification
 
 **Safe additive fast path** opens Expand and Validate. **Phased rollout**
 opens the six phases below. **Manual planning review** asks for more
@@ -152,7 +161,7 @@ heading count plan consumers and manual gates.
 | **Observe** | Compare health and reconciliation measures during the compatibility window. Roll back routing if agreed thresholds regress. |
 | **Contract** | Retire the old contract after compatibility, readiness and recovery checks. Stop if any legacy consumer still depends on it. |
 
-Each expander contains the action, **Rollback trigger**, and checks to
+Each expander contains the action, **Rollback trigger — {condition}**, and checks to
 perform. The **Verification checks** table lists **Result**, **Check**,
 **Evidence**, and **Detail**. `preflight.plan_contract` validates the plan
 against the report. `preflight.manual_review` identifies a human decision

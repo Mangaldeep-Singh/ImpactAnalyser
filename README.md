@@ -6,9 +6,10 @@ ImpactAnalyser traces the impact of database, API, and application changes using
 deterministic source analysis, evidence-backed findings, and local tools for
 migration planning and structural verification.
 
-**Start with the [user guide](docs/user-guide/README.md)** for Windows setup, the
-CLI and HTTP reference, the dashboard walkthrough with real ClearLedger
-screenshots, and the output interpretation manual.
+**Start with the [complete user manual](docs/user-guide/complete-manual.md)** for
+Windows setup, the CLI and HTTP reference, and every dashboard control, result,
+and expandable section. The [guide index](docs/user-guide/README.md) links to
+shorter walkthroughs and ClearLedger screenshots.
 
 ## Local capabilities
 
