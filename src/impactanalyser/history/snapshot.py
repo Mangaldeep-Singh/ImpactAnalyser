@@ -111,14 +111,15 @@ def read_snapshot(
             data = reader.raw_blob(oid)
             if b"\0" in data:
                 issues.append(Diagnostic(
-                    rule_id="snapshot.unavailable", file=name, reason="Source blob is binary",
+                    rule_id="snapshot.binary", file=name, reason="Source blob is binary",
                 ))
                 continue
             context[name] = data.decode("utf-8-sig")
-        except (UnicodeError, HistoryError, RecursionError, ValueError) as exc:
+        except (UnicodeError, HistoryError) as exc:
             issues.append(
                 Diagnostic(
-                    rule_id="snapshot.unavailable",
+                    rule_id="snapshot.git_object" if isinstance(exc, HistoryError)
+                    else "snapshot.encoding",
                     file=name,
                     reason=f"Source analysis unavailable ({type(exc).__name__})",
                 )

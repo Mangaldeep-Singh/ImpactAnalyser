@@ -169,3 +169,45 @@ def test_committed_and_working_tree_isolate_invalid_source_families(repository):
         assert set(malformed) <= files
         assert all(f"{prefix}.{suffix}" in files
                    for prefix in ("binary", "encoded", "oversized") for suffix in suffixes)
+
+
+def test_release_exports_reject_nested_checkouts_and_separate_git_metadata(
+    tmp_path, monkeypatch,
+):
+    repo = tmp_path / "work"
+    repo.mkdir()
+    metadata = tmp_path / "separate-git"
+    git(repo, "init", "-b", "main", "--separate-git-dir", str(metadata))
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.invalid")
+    (repo / "source.py").write_text("def method(): return 1", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "Original checkout")
+    nested = repo / "nested"
+    nested.mkdir()
+    git(nested, "init", "-b", "main")
+    archive = tmp_path / "archive"
+    service = ReportService(archive, tmp_path)
+    client = TestClient(create_app(service))
+    compared = client.post("/v1/compare", json={"repo_path": str(repo)})
+    assert compared.status_code == 201, compared.text
+    report = compared.json()["report"]
+    original = tmp_path / "original.json"
+    stored = client.get(f"/reports/{report['report_id']}")
+    assert stored.status_code == 200
+    original.write_text(stored.text, encoding="utf-8")
+    monkeypatch.setenv("IMPACTANALYSER_REPOSITORY_ROOT", str(tmp_path))
+    runner = CliRunner()
+    for value, store in (
+        (report["report_id"], archive), (str(original), tmp_path / "missing"),
+    ):
+        monkeypatch.setenv("IMPACTANALYSER_STORE_DIR", str(store))
+        for location in (nested, metadata / "objects"):
+            html, sarif = location / "unwanted.html", location / "unwanted.sarif"
+            assert runner.invoke(app, [
+                "export", value, "--format", "html", "--output", str(html),
+            ]).exit_code == 1
+            assert runner.invoke(app, [
+                "ci", "sarif", value, "--output", str(sarif),
+            ]).exit_code == 2
+            assert not html.exists() and not sarif.exists()

@@ -18,7 +18,7 @@ from impactanalyser.history.models import HistoryRecord, Revision
 from impactanalyser.history.snapshot import read_snapshot
 
 # Changing adapter, linker, coverage or event semantics requires a new generation.
-_GENERATION = "linked-source-v4"
+_GENERATION = "linked-source-v5"
 
 
 class Occurrence(HistoryRecord):
@@ -102,7 +102,7 @@ def _snapshot(db: sqlite3.Connection, reader: GitReader, sha: str) -> _Snapshot:
     if row:
         return _Snapshot.model_validate_json(row[0])
     source = read_snapshot(reader, sha)
-    if any(d.rule_id == "snapshot.unavailable" for d in source.diagnostics):
+    if any(d.rule_id == "snapshot.git_object" for d in source.diagnostics):
         db.execute("INSERT OR IGNORE INTO retry_source VALUES (?)", (sha,))
     # An enumerated tree containing no supported files is an empty source-edge set.
     # Read failures and all other coverage gaps still suppress lifecycle assertions.

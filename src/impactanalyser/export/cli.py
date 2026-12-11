@@ -1,5 +1,6 @@
 """Export stored reports or bounded report JSON from the command line."""
 
+from collections.abc import Collection
 from pathlib import Path
 from typing import Annotated
 
@@ -44,12 +45,20 @@ def load_report(
     return stored, service.signoffs(identity)
 
 
-def write_output(path: Path, content: str, *, scanned_repository: str) -> None:
+def write_output(
+    path: Path, content: str, *, scanned_repository: str, excluded: Collection[Path] = (),
+) -> None:
     target = path.parent.resolve() / path.name
-    if any(part.casefold() == ".git" for part in target.parts):
+    if any(part.casefold() == ".git" for part in target.parts) or any(
+        (parent / "HEAD").is_file() and (
+            (parent / "objects").is_dir() or (parent / "commondir").is_file()
+        ) for parent in target.parents
+    ):
         raise ValueError("Output must be outside Git metadata")
-    checkout = next((parent for parent in target.parents if (parent / ".git").exists()), None)
-    if checkout is not None and repository_id(GitReader(checkout)) == scanned_repository:
+    if any(target.is_relative_to(root) for root in excluded) or any(
+        (parent / ".git").exists() and repository_id(GitReader(parent)) == scanned_repository
+        for parent in target.parents
+    ):
         raise ValueError("Output must be outside the scanned checkout")
     with target.open("x", encoding="utf-8", newline="\n") as stream:
         stream.write(content)
@@ -63,10 +72,12 @@ def export_report(
 ) -> None:
     """Write a standalone Markdown or HTML impact report to a new file."""
     try:
-        detail, ledger = load_report(report_id_or_json, ReportService.from_environment())
+        service = ReportService.from_environment()
+        detail, ledger = load_report(report_id_or_json, service)
         write_output(
             output, render_executive(detail, format, ledger),
             scanned_repository=detail.report.repository_id,
+            excluded=service.output_exclusions(detail.report),
         )
     except (OSError, ValueError) as exc:
         message = str(exc) if isinstance(exc, ValueError) else "Could not create the output file"

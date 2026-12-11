@@ -31,12 +31,14 @@ def gate(
             fail_on_unapproved_gates=fail_on_unapproved_gates,
             allow_partial_coverage=allow_partial_coverage, expected_head=expected_head,
         )
-        detail, ledger = load_report(report_id_or_json, ReportService.from_environment())
+        service = ReportService.from_environment()
+        detail, ledger = load_report(report_id_or_json, service)
         decision = evaluate_gate(detail.report, policy, ledger)
         if sarif_output is not None:
             write_output(
                 sarif_output, json.dumps(sarif_document(detail.report), indent=2) + "\n",
                 scanned_repository=detail.report.repository_id,
+                excluded=service.output_exclusions(detail.report),
             )
     except (OSError, ValueError, typer.Exit) as exc:
         typer.echo("Could not evaluate the comparison or write the SARIF output.", err=True)
@@ -52,10 +54,12 @@ def sarif(
 ) -> None:
     """Write SARIF 2.1.0 results with repository-relative evidence locations."""
     try:
-        detail, _ = load_report(report_id_or_json, ReportService.from_environment())
+        service = ReportService.from_environment()
+        detail, _ = load_report(report_id_or_json, service)
         write_output(
             output, json.dumps(sarif_document(detail.report), indent=2) + "\n",
             scanned_repository=detail.report.repository_id,
+            excluded=service.output_exclusions(detail.report),
         )
     except (OSError, ValueError, typer.Exit) as exc:
         typer.echo("Could not read the comparison or write the SARIF output.", err=True)

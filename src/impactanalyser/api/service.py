@@ -321,7 +321,9 @@ class ReportService:
         located = self._locate(report_id)
         return self._audit(*located) if located else None
 
-    def archived_signoffs(self, report: CompareReport) -> SignoffLedger | None:
+    def _matching_archive(
+        self, report: CompareReport,
+    ) -> tuple[ReportArchive, StoredComparison] | None:
         if not self._archives():
             return None
         located = self._locate(report.report_id)
@@ -330,7 +332,24 @@ class ReportService:
         archive, stored = located
         if stored.report != report:
             raise InvalidComparison("The report differs from the archived comparison")
-        return self._audit(archive, stored)
+        return archive, stored
+
+    def archived_signoffs(self, report: CompareReport) -> SignoffLedger | None:
+        located = self._matching_archive(report)
+        return self._audit(*located) if located else None
+
+    def output_exclusions(self, report: CompareReport) -> tuple[Path, ...]:
+        located = self._matching_archive(report)
+        if located is None or not located[1].checkout:
+            return ()
+        stored = located[1]
+        assert stored.checkout is not None
+        checkout = Path(stored.checkout).resolve()
+        try:
+            reader = self._report_reader(stored)
+        except InvalidComparison:
+            return (checkout,)
+        return checkout, reader.git_dir.resolve(), reader.common_dir.resolve()
 
     def record_signoff(self, report_id: UUID, request: SignoffRequest) -> SignoffLedger | None:
         located = self._locate(report_id)

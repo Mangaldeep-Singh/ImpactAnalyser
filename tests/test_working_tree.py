@@ -130,3 +130,29 @@ def test_windows_handle_must_resolve_under_checkout(tmp_path):
     with outside.open("rb") as foreign, inside.open("rb") as local:
         assert not _windows_handle_in_checkout(foreign.fileno(), root)
         assert _windows_handle_in_checkout(local.fileno(), root)
+
+
+def test_sparse_checkout_does_not_infer_deletion_from_omitted_sources(repository):
+    repo, _, _ = repository
+    (repo / "included").mkdir()
+    (repo / "omitted").mkdir()
+    app_file = repo / "included/app.py"
+    gone = repo / "included/gone.py"
+    hidden = repo / "omitted/schema.sql"
+    app_file.write_text('def read(cur): cur.execute("SELECT id FROM public.accounts")')
+    gone.write_text("def retire(): pass")
+    hidden.write_text("CREATE TABLE public.accounts (id int);")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "Sparse fixture")
+    git(repo, "sparse-checkout", "set", "included")
+    assert not hidden.exists()
+    app_file.write_text(app_file.read_text() + "\n# Local edit")
+    gone.unlink()
+    report = compare_repository(GitReader(repo), "HEAD", None, working_tree=True)
+    assert report.coverage == "partial"
+    assert {(change.kind, change.new_path or change.old_path) for change in report.files} == {
+        ("M", "included/app.py"), ("D", "included/gone.py"),
+    }
+    assert not report.findings
+    assert any(item.file == "omitted/schema.sql" and item.rule_id == "snapshot.skipped"
+               for item in report.diagnostics)

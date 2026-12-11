@@ -1,7 +1,7 @@
 from conftest import git
 
 from impactanalyser.core.models import Certainty
-from impactanalyser.history.git_reader import GitReader
+from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.index import HistoryIndex
 
 
@@ -130,3 +130,48 @@ def test_symbol_query_retains_occurrences_and_suppresses_events_on_partial_input
     assert any("python.syntax (broken.py)" in reason for reason in reasons)
     assert all(e.certainty == Certainty.CONFIRMED for o in report.occurrences for e in o.evidence)
     assert index.symbol_history("HEAD", report.symbol, path="consumer.py") == report
+
+
+def test_permanent_binary_and_encoding_gaps_are_cached(repository, tmp_path, monkeypatch):
+    repo, _, _ = repository
+    (repo / "source.py").write_text("def record(): return 1", encoding="utf-8")
+    (repo / "binary.py").write_bytes(b"fixture\0")
+    (repo / "encoded.java").write_bytes(b"\xff\xfe")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "Immutable source coverage gaps")
+    reader = GitReader(repo)
+    index = HistoryIndex(tmp_path / "cached.sqlite", reader)
+    cold = index.symbol_history("main", "py://source:record")
+    reasons = {item.reason for item in cold.diagnostics}
+    assert cold.coverage == "partial" and cold.occurrences
+    assert any("snapshot.binary (binary.py)" in reason for reason in reasons)
+    assert any("snapshot.encoding (encoded.java)" in reason for reason in reasons)
+
+    def unexpected(*args):
+        raise AssertionError("Permanent coverage gaps must reuse the immutable cache")
+
+    monkeypatch.setattr("impactanalyser.history.source_query.read_snapshot", unexpected)
+    assert index.symbol_history("main", cold.symbol) == cold
+
+
+def test_retryable_git_object_gap_can_recover_at_the_same_tip(repository, tmp_path, monkeypatch):
+    repo, _, _ = repository
+    (repo / "source.py").write_text("def record(): return 1", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "Source")
+    reader = GitReader(repo)
+    index = HistoryIndex(tmp_path / "retry.sqlite", reader)
+    symbol = "py://source:record"
+
+    def unavailable(oid):
+        raise HistoryError("Fixture object unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reader, "raw_blob", unavailable)
+        partial = index.symbol_history("main", symbol)
+    assert partial.coverage == "partial" and not partial.occurrences
+    assert any("snapshot.git_object (source.py)" in gap.reason for gap in partial.diagnostics)
+    recovered = index.symbol_history("main", symbol)
+    assert recovered.coverage == "complete"
+    assert recovered.head_sha == partial.head_sha and recovered.occurrences
+    assert recovered.change_frequency == 1

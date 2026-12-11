@@ -45,6 +45,7 @@ from impactanalyser.history.write_read import write_read_paths
 from impactanalyser.linking.resolver import link_adapters
 
 _TARGET_TYPES = {"table", "column", "view", "operation", "endpoint", "api_property"}
+_MAX_OPENAPI_CONTRACT_NODES = 50_000
 
 
 def _callable(node: DependencyNode) -> bool:
@@ -54,30 +55,59 @@ def _callable(node: DependencyNode) -> bool:
     )
 
 
-def _yaml_digest(root: yaml.Node) -> str:
-    """Hash YAML nodes once, independent of mapping order and presentation."""
-    memo: dict[int, str] = {}
-
-    def digest(node: yaml.Node) -> str:
+def _yaml_digest(root: yaml.Node, memo: dict[int, str]) -> str:
+    """Hash YAML nodes without recursively following aliases."""
+    active: set[int] = set()
+    pending = [(root, False)]
+    while pending:
+        node, complete = pending.pop()
         identity = id(node)
         if identity in memo:
-            return memo[identity]
-        memo[identity] = "recursive-alias"
+            continue
+        if not complete:
+            if identity in active or len(active) + len(memo) >= _MAX_OPENAPI_CONTRACT_NODES:
+                raise ValueError("OpenAPI contract contains a cycle or exceeds the node budget")
+            active.add(identity)
+            pending.append((node, True))
+            if isinstance(node, yaml.MappingNode):
+                for key, value_node in reversed(node.value):
+                    pending.extend(((value_node, False), (key, False)))
+            elif isinstance(node, yaml.SequenceNode):
+                pending.extend((child, False) for child in reversed(node.value))
+            continue
         value: object
         if isinstance(node, yaml.MappingNode):
-            value = sorted((digest(k), digest(v)) for k, v in node.value)
+            value = sorted((memo[id(key)], memo[id(child)]) for key, child in node.value)
         elif isinstance(node, yaml.SequenceNode):
-            value = [digest(child) for child in node.value]
+            value = [memo[id(child)] for child in node.value]
         else:
             value = node.value
-        result = sha256(repr((node.tag, value)).encode()).hexdigest()
-        memo[identity] = result
-        return result
-
-    return digest(root)
+        memo[identity] = sha256(repr((node.tag, value)).encode()).hexdigest()
+        active.remove(identity)
+    return memo[id(root)]
 
 
-def _signatures(snapshot: SourceSnapshot) -> dict[tuple[str, str], str]:
+def _openapi_signatures(source: str, file: str) -> dict[tuple[str, str], str]:
+    doc = yaml.compose(source, Loader=yaml.SafeLoader)
+    contracts = {}
+    memo: dict[int, str] = {}
+    if isinstance(doc, yaml.MappingNode):
+        for key, paths in doc.value:
+            if key.value != "paths" or not isinstance(paths, yaml.MappingNode):
+                continue
+            for path, methods in paths.value:
+                if not isinstance(methods, yaml.MappingNode):
+                    continue
+                for verb, operation in methods.value:
+                    if isinstance(operation, yaml.MappingNode):
+                        key_id = api_operation_id(str(verb.value), str(path.value))
+                        contracts[(key_id, file)] = _yaml_digest(operation, memo)
+    return contracts
+
+
+def _signatures(
+    snapshot: SourceSnapshot, side: Literal["base", "head"], issues: list[Diagnostic],
+) -> dict[tuple[str, str], str]:
     """Compare parsed declarations; a table's column list is handled column by column."""
     contracts = {}
     by_file: dict[str, list[DependencyNode]] = defaultdict(list)
@@ -125,19 +155,13 @@ def _signatures(snapshot: SourceSnapshot) -> dict[tuple[str, str], str]:
                     )
                     contracts[(key, file)] = stmt.sql(dialect=dialect, comments=False)
         if any(n.evidence[0].adapter == "openapi" for n in nodes):
-            # Node marks bound the original operation even for compact JSON and multiline YAML.
-            doc = yaml.compose(source, Loader=yaml.SafeLoader)
-            if isinstance(doc, yaml.MappingNode):
-                for key, paths in doc.value:
-                    if key.value != "paths" or not isinstance(paths, yaml.MappingNode):
-                        continue
-                    for path, methods in paths.value:
-                        if not isinstance(methods, yaml.MappingNode):
-                            continue
-                        for verb, operation in methods.value:
-                            if isinstance(operation, yaml.MappingNode):
-                                key_id = api_operation_id(str(verb.value), str(path.value))
-                                contracts[(key_id, file)] = _yaml_digest(operation)
+            try:
+                contracts.update(_openapi_signatures(source, file))
+            except (yaml.YAMLError, RecursionError, ValueError):
+                issues.append(Diagnostic(
+                    rule_id="openapi.contract_unavailable", file=file, revision=side,
+                    reason="Operation declarations exceeded analysis limits or contain a cycle",
+                ))
     return contracts
 
 
@@ -227,11 +251,13 @@ def compare_sources(
     java_aliases = _java_overload_aliases(before, after, renames)
     after = {java_aliases.get(identity, identity): node for identity, node in after.items()}
     present = {n.metadata["canonical_id"] for n in after.values()}
-    base_contracts, head_contracts = _signatures(base), _signatures(head)
+    contract_issues: list[Diagnostic] = []
+    base_contracts = _signatures(base, "base", contract_issues)
+    head_contracts = _signatures(head, "head", contract_issues)
     explained: set[tuple[str, int | None]] = set()
     incomplete_files = {d.file for d in head.diagnostics} | {
         b.evidence[0].file for b in head.linked.boundaries
-    }
+    } | {d.file for d in contract_issues if d.revision == "head"}
     unreadable_files = {d.file for d in head.diagnostics} | {
         b.evidence[0].file
         for b in head.linked.boundaries
@@ -671,4 +697,4 @@ def compare_sources(
     issues = _issues(base, "base") + _issues(
         replace(head, linked=replace(head.linked, diagnostics=diagnostics)), "head"
     )
-    return findings, issues + migration_issues
+    return findings, issues + migration_issues + contract_issues

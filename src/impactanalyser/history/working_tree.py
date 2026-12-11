@@ -122,7 +122,7 @@ def capture_working_tree(
         for name, mode, oid, _ in tree_entries(reader, base_sha)
         if mode in REGULAR_MODES and source_candidate(Path(name))
     }
-    on_disk = set(reader.working_paths())
+    on_disk, sparse = reader.working_paths()
     paths = sorted(set(base) | on_disk)
     digest = sha256(b"impactanalyser-working-tree-v1\0")
     context: dict[str, str] = {}
@@ -140,6 +140,13 @@ def capture_working_tree(
                 raise FileNotFoundError(name)
             data = local_source(reader.root, name, min(MAX_SOURCE_BYTES, remaining))
         except FileNotFoundError:
+            if name in sparse:
+                digest.update(b"not-materialized\0")
+                issues.append(Diagnostic(
+                    rule_id="snapshot.skipped", file=name,
+                    reason="Skip-worktree source is not materialized in the checkout",
+                ))
+                continue
             digest.update(b"missing\0")
             kind = "D" if old else ""
         except (OSError, HistoryError):

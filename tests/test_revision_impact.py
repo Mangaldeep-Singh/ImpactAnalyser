@@ -159,3 +159,29 @@ def test_api_comparison_uses_operation_structure(head_spec, expected):
     assert bool(findings) == expected
     if expected:
         assert findings[0]["target_id"] == "api://GET:/customer"
+
+
+def test_openapi_contract_comparison_handles_deep_aliases_and_bounds_cycles():
+    from impactanalyser.history.impact import compare_sources
+    from impactanalyser.history.snapshot import analyze_snapshot
+
+    declarations = "x-first: &a0 {type: object}\n" + "".join(
+        f"x-alias-{index}: &a{index} {{next: *a{index - 1}}}\n" for index in range(1, 1500)
+    )
+
+    def scan(prefix, alias, description):
+        spec = (
+            "openapi: 3.0.3\n" + prefix + "paths:\n  /customer:\n    get:\n"
+            f"      responses:\n        '200': {{description: {description}, x-link: *{alias}}}\n"
+        )
+        return analyze_snapshot({"openapi.yaml": spec, "repo.py": 'requests.get("/customer")'}, [])
+
+    base = scan(declarations, "a1499", "old")
+    findings, issues = compare_sources(base, scan(declarations, "a1499", "new"))
+    assert findings[0]["target_id"] == "api://GET:/customer"
+    assert not any(item.rule_id == "openapi.contract_unavailable" for item in issues)
+    circular = scan("x-cycle: &cycle {next: *cycle}\n", "cycle", "new")
+    findings, issues = compare_sources(base, circular)
+    assert findings == []
+    assert any(item.rule_id == "openapi.contract_unavailable" and item.revision == "head"
+               for item in issues)
