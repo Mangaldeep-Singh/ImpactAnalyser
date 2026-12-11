@@ -97,6 +97,11 @@ TypeORM mappings and literal Prisma raw SQL are supported. Prisma model
 calls without a mapping, dynamic JDBC queries, JPQL and remote SQL Server
 relations can require manual review.
 
+The [workflow governance reference](workflow-governance.md) covers
+`history compare --working-tree`, `gates list`, `gates signoff`,
+`export`, `ci gate`, and `ci sarif`, plus the sign-off,
+evidence-diff, and executive export HTTP routes.
+
 ## HTTP endpoint reference
 
 Use the [OpenAPI docs](http://127.0.0.1:8000/docs) to explore request and

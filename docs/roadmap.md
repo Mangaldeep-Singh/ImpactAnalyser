@@ -6,6 +6,12 @@ Priority P0 gates the core analysis or release, P1 extends the product, P2 gover
 
 The project scope includes all stages through Stage 20. The [Day-30 demo](day-30-mvp.md) is the first end-to-end acceptance milestone. Stages 13–15 remain part of the product roadmap.
 
+Feature Wave C adds a local working-tree preview, revision-bound gate
+sign-offs, evidence and executive report exports, and a CI policy command
+with SARIF output. These are implementation evidence for Stages 14, 15,
+and 19. The stage acceptance gates and dependencies below still apply.
+See the [workflow guide](user-guide/workflow-governance.md).
+
 | Stage and objective | Scope and concrete tasks | Depends on | Priority | Deliverable | Acceptance and required tests | Status and evidence |
 |---|---|---|---|---|---|---|
 | 1. Repository initialization and audit | Inventory tracked files, verify baseline and remote ownership, reconcile branch policy | — | P0 | Baseline audit | Inspect history, ignore probes, approved remote and stable branch | COMPLETED — baseline a8e104b verified at origin/main; default HEAD matches |

@@ -10,6 +10,9 @@ Record user-visible changes under Unreleased. At release, move entries to a vers
 - Static Python and Oracle caller lookup through the CLI, HTTP API, and dashboard.
 - Evidence-backed callable body and Python signature comparisons, plus potential
   effects of changed SQL writes on surviving readers and their callers.
+- Working-tree impact previews with bounded local source capture and preview fingerprints.
+- Revision-bound manual-gate sign-offs with an append-only local SQLite audit trail.
+- Inline evidence diffs, offline HTML and Markdown exports, CI merge policy, and SARIF 2.1.0.
 
 ### Changed
 

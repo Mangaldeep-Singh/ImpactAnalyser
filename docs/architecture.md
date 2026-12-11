@@ -99,6 +99,26 @@ sides. Skew findings are capped at inferred. Affected ML consumers receive
 rollout guidance for feature backfill, model re-evaluation and the serving
 contract. Operational verification requires manual evidence.
 
+## Local preview and release governance
+
+Committed comparisons retain the v1 report envelope. Working-tree previews
+share the source adapters and linker, read bounded tracked and non-ignored
+inputs directly, and keep a capture digest with no head commit SHA.
+The capture never invokes checkout filters. Evidence retrieval uses the
+report's exact Git blobs or checks the preview fingerprint before showing
+working-tree lines.
+
+The SQLite report archive has additive tables for local checkout provenance
+and the append-only gate audit. A resolver revalidates the repository and
+effective commit pair before applying approvals. Verification keeps baseline
+diagnostics visible, treats undecided in-scope gates as manual, and refuses
+release readiness when a confirmed impact or global analysis gap remains.
+
+The export package renders offline HTML, Markdown, and bounded source diffs
+from stored reports. CI evaluates an explicit merge policy against the same
+deterministic report and emits SARIF 2.1.0 annotations. See the
+[workflow guide](user-guide/workflow-governance.md) for commands and limits.
+
 ## Callable and data-write impact
 
 TypeScript, JavaScript, and Java use precompiled tree-sitter grammars.

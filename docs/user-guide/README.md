@@ -14,6 +14,7 @@ decide what to examine before deployment.
 | [Dashboard labels and suggested actions](dashboard-labels.md) | Decode each control, counter, table and expandable section, with what to check next. |
 | [Output interpretation](outputs.md) | Read report fields, certainty, provenance, blind spots, claims, and verification results. |
 | [Engineer workflows](scenarios.md) | Work through five common changes and a no-change control. |
+| [Preview, sign-offs, exports, and CI](workflow-governance.md) | Review changes before committing, record decisions, and produce CI artifacts. |
 | [High-impact enhancements](high-impact-enhancements.md) | Review a ranked assessment of product gaps and proposed investments. |
 
 ## Windows quickstart

@@ -301,3 +301,40 @@ counts. ClearLedger remained clean on `main` at `8743074`.
 Static coverage remains partial for dynamic dispatch, reflection,
 computed SQL, Prisma model calls without mappings, and cross-server SQL.
 Continue with the Wave 5 quality gates.
+
+## 2026-12-11 — Feature Wave C / Preview and release workflow
+
+`2a2c40d` added working-tree previews to the history engine, CLI, API, and
+dashboard. `7f00726` added SQLite gate sign-offs and release preflight
+verification. `8292034` added bounded evidence diffs and HTML and Markdown
+reports. `d584c40` added versioned CI merge decisions and SARIF output.
+
+A separate local review covered `0c19ab2..d584c40`. Commit `3ed0370`
+verified opened file handles remain in the checkout, refreshed gate badges
+and readiness after ref changes, and kept scope exclusions and global
+analysis gaps from passing release preflight. The review ran sequentially
+in the same Codex session. `59680ed` added the release-signoff notice to
+the preview JSON contract and verified parity across the CLI and HTTP API.
+
+`.venv/Scripts/python.exe -m pytest -v -rs` returned
+`310 passed, 1 skipped, 1 warning in 227.55s (0:03:47)`. The skip was
+Windows native symlink creation with WinError 1314. The warning was
+Starlette's HTTPX TestClient deprecation.
+`.venv/Scripts/python.exe -m ruff check src tests` returned
+`All checks passed!`. `.venv/Scripts/mypy.exe src/impactanalyser` returned
+`Success: no issues found in 65 source files`. A disposable checkout
+verified the installed CLI's gate sign-off command and external archive.
+
+The read-only ClearLedger polyglot comparison retained 35 findings, 15
+confirmed and 20 inferred. The strict CI policy reported partial coverage,
+confirmed findings and unapproved gates. Evidence context and both report
+exports were available. On clean ClearLedger `HEAD`, the working-tree
+preview reported zero changed sources and zero findings. ClearLedger
+HEAD, index and status were unchanged. The running Streamlit Agent API
+rendered the preview banner and both downloads. The public OASIS JSON
+schema validated a synthetic SARIF 2.1.0 finding.
+
+The [workflow guide](user-guide/workflow-governance.md) documents local
+operator identities, partial coverage, report transfer and CI setup.
+Hosted branch protection is configured by the consuming CI environment.
+Continue with the Wave 5 testing and release quality gates.

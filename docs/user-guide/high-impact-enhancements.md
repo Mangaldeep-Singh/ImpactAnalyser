@@ -2,6 +2,11 @@
 
 [Guide index](README.md)
 
+Feature Wave C implemented the core of proposals 1–5. The
+[workflow guide](workflow-governance.md) describes available commands,
+release controls and export limits. The rankings below preserve the
+original assessment.
+
 These are proposals ranked by leverage against the implemented CLI,
 FastAPI, Streamlit, SQLite and deterministic analysis pipeline. The live
 ClearLedger runs make the strongest product gaps visible. The removal

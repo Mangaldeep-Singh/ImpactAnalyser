@@ -107,6 +107,12 @@ derived dependency edges or working-tree evaluation.
 
 ## Dashboard labels and numbers
 
+**Ready** refers to the current committed pair's release preflight and
+approved in-scope gates. The audit stays with the originating report and
+becomes stale when the comparison's effective commit pair changes. A
+preview has a capture digest and carries no head commit identity. See the
+[workflow guide](workflow-governance.md) for decision states and CI exits.
+
 | Display | Meaning |
 |---|---|
 | Confirmed and inferred impacts | Counts of findings at those certainty levels. A changed symbol may have multiple consumers. |
