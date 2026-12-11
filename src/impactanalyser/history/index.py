@@ -6,7 +6,7 @@ import sqlite3
 import stat
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -356,3 +356,11 @@ class HistoryIndex:
         if report.repository_id != repository_id(self.reader):
             raise HistoryError("History report belongs to a different repository")
         return payload
+
+    def prune_expired_reports(self, *, now: int | None = None) -> int:
+        """Remove expired reports and their detail rows, retaining the sign-off audit."""
+        if not self.path.is_file():
+            raise HistoryError("History database does not exist")
+        cutoff = int(datetime.now(UTC).timestamp()) if now is None else now
+        with closing(self._connect()) as db, db:
+            return db.execute("DELETE FROM reports WHERE expires_at<=?", (cutoff,)).rowcount

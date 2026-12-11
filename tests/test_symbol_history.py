@@ -1,5 +1,6 @@
 from conftest import git
 
+from impactanalyser.core.models import Certainty
 from impactanalyser.history.git_reader import GitReader
 from impactanalyser.history.index import HistoryIndex
 
@@ -55,7 +56,7 @@ def test_changed_certainty_is_modification_and_incomplete_comparison_has_no_even
     import sqlite3
     from contextlib import closing
 
-    from impactanalyser.core.models import Certainty, DependencyEdge, DependencyNode, EvidenceRecord
+    from impactanalyser.core.models import DependencyEdge, DependencyNode, EvidenceRecord
     from impactanalyser.history.source_query import _DDL, DependencyEvent, _compare, _Snapshot
 
     file = "schema.sql"
@@ -102,3 +103,30 @@ def test_changed_certainty_is_modification_and_incomplete_comparison_has_no_even
     assert event.kind == "modified"
     assert event.before.edges[0].certainty == "confirmed"
     assert event.after.edges[0].certainty == "inferred"
+
+
+def test_symbol_query_retains_occurrences_and_suppresses_events_on_partial_input(
+    repository, tmp_path,
+):
+    repo, _, _ = repository
+    (repo / "consumer.py").write_text("def consume(): return 1", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "complete source")
+    prior = git(repo, "rev-parse", "HEAD")
+    (repo / "consumer.py").write_text("def consume(): return 2", encoding="utf-8")
+    (repo / "broken.py").write_text("def invalid(", encoding="utf-8")
+    (repo / "large.sql").write_bytes(b" " * 2_000_001)
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "partial source")
+    tip = git(repo, "rev-parse", "HEAD")
+    index = HistoryIndex(tmp_path / "history.sqlite", GitReader(repo))
+    report = index.symbol_history("HEAD", "py://consumer:consume", path="consumer.py")
+    assert report.coverage == "partial"
+    assert {o.revision for o in report.occurrences} == {prior, tip}
+    assert report.changed_commits == [prior]
+    assert tip not in {event.child for event in report.events}
+    reasons = {gap.reason for gap in report.diagnostics if gap.sha == tip}
+    assert any("snapshot.skipped (large.sql)" in reason for reason in reasons)
+    assert any("python.syntax (broken.py)" in reason for reason in reasons)
+    assert all(e.certainty == Certainty.CONFIRMED for o in report.occurrences for e in o.evidence)
+    assert index.symbol_history("HEAD", report.symbol, path="consumer.py") == report

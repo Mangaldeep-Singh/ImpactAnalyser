@@ -1,6 +1,10 @@
 # Stage 8 — Git history and change intelligence
 
-Design proposal, 2026-11-30. The local Stage 8 branch implements revision resolution, commit metadata, file diffs, optional blame, the history CLI and a checkpointed SQLite file-history/report store. Source-backed symbol queries, dependency events and the integrated impact report remain pending. Stage 7 received MVP acceptance on 2026-12-01 with the native symlink test deferred.
+The local engine implements revision resolution, commit metadata, file diffs,
+optional blame, source-backed symbol queries, dependency events, component
+change frequency and a checkpointed SQLite index. The proposed tables and
+contracts below preserve the original design context. The storage decision
+is tracked in [ADR-006](adr/0006-git-history-index.md).
 
 ## Boundary and interfaces
 
@@ -12,7 +16,7 @@ Proposed package layout under `src/impactanalyser/`:
 |---|---|
 | `history/git_reader.py` | Resolve refs and enumerate commits, parent-relative diffs, blobs and optional blame through a bounded local Git process. Return typed diagnostics for missing objects. |
 | `history/models.py` | Immutable revision, file, occurrence and event records, plus a versioned history report. |
-| `history/analysis.py` | Reuse inventory classification and exclusion rules on revision blobs. Pass supported content to isolated adapters, then feed each snapshot's IR into the existing linker. Avoid scanning today's checkout to explain an earlier SHA. |
+| `history/snapshot.py` and `history/source_query.py` | Analyze immutable blobs through isolated adapters and the linker. Compare parent-relative observations and preserve occurrence evidence. |
 | `history/index.py` | Optional SQLite persistence and restartable indexing behind a repository-scoped interface. |
 | `cli/main.py` | Proposed history command group over the same report service as future API consumers. |
 
@@ -43,7 +47,19 @@ Use one private index per repository outside the checkout. Table keys below are 
 | checkpoints | Key (ref, analysis fingerprint), indexed tip, history boundary/completeness, schema version. Fingerprint adapter versions, exclusions and merge policy. |
 | reports | For the demo, use the [report retrieval contract](day-30-mvp.md#sqlite-report-retrieval-contract). Any future index-specific lookup metadata stays outside the comparison response. |
 
-Index updates and invalidation are specified in [proposed ADR-006](adr/0006-git-history-index.md).
+Index updates and invalidation are specified in [ADR-006](adr/0006-git-history-index.md).
+
+## Retention and rebuild
+
+Comparison reports expire after 30 days. Run
+`impactanalyser history prune --repo <repo> --index <external.sqlite>`
+to delete expired reports and associated options, origin and enrichment
+rows. Gate audit events have separate retention and this command preserves
+them. Git-derived history stays queryable for the selected reachable ref
+and time window. Build a fresh index at a separate path to retire an old
+derived generation or reclaim space. Verify the same ref and symbol
+queries against both indexes before changing the configured path. Preserve
+the original archive if it contains reports or sign-offs.
 
 ## Proposed CLI
 
@@ -51,7 +67,7 @@ Index updates and invalidation are specified in [proposed ADR-006](adr/0006-git-
 |---|---|
 | `impactanalyser history compare FEATURE --base main --repo . --format json` | Resolve local tips, compare their unique merge base with FEATURE, record both requested base tip and effective base. Default base is main; an explicit base overrides it. Report missing or multiple merge bases as unavailable comparison. |
 | `impactanalyser history commit SHA --repo . --format text` | Compare to first parent by default; an explicit `--parents all` emits separate labeled comparisons. Use empty tree only for a proven root. |
-| `impactanalyser history query --ref main --path app/orders.py --repo . --format json` | Query reachable changes by path or canonical symbol ID, optionally bounded by time. Include index freshness, attribution limits and scope. |
+| `impactanalyser history query --ref main --path app/orders.py --repo . --format json` | Query reachable changes by path. Use `--symbol` for a canonical ID, optional `--index` to reuse snapshots, and `--since` and `--until` to bound the time window. |
 
 All three accept text and versioned JSON. Exit 0 for a usable complete or explicitly partial report, 1 for operational failure or an unavailable required comparison, 2 for invalid invocation. Partial outputs carry machine-readable reasons. An unavailable comparison must never look like a successful empty diff.
 

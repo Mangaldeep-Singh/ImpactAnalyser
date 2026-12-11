@@ -1,5 +1,6 @@
 """Parent-relative observations derived from immutable, linked source snapshots."""
 
+import json
 import os
 import sqlite3
 from collections import defaultdict
@@ -17,7 +18,7 @@ from impactanalyser.history.models import HistoryRecord, Revision
 from impactanalyser.history.snapshot import read_snapshot
 
 # Changing adapter, linker, coverage or event semantics requires a new generation.
-_GENERATION = "linked-source-v3"
+_GENERATION = "linked-source-v4"
 
 
 class Occurrence(HistoryRecord):
@@ -105,9 +106,18 @@ def _snapshot(db: sqlite3.Connection, reader: GitReader, sha: str) -> _Snapshot:
         db.execute("INSERT OR IGNORE INTO retry_source VALUES (?)", (sha,))
     # An enumerated tree containing no supported files is an empty source-edge set.
     # Read failures and all other coverage gaps still suppress lifecycle assertions.
-    gaps = {d.reason for d in source.diagnostics if d.rule_id != "snapshot.empty"}
-    gaps.update(b.reason for b in source.linked.boundaries)
-    gaps.update(d.reason for d in source.linked.diagnostics)
+    gaps = {
+        f"{d.rule_id} ({d.file or 'revision'}): {d.reason}"
+        for d in source.diagnostics if d.rule_id != "snapshot.empty"
+    }
+    gaps.update(
+        f"{b.evidence[0].rule_id} ({b.evidence[0].file}): {b.reason}"
+        for b in source.linked.boundaries
+    )
+    gaps.update(
+        f"link.{d.reason} ({d.reference.evidence[0].file})"
+        for d in source.linked.diagnostics
+    )
     relevant_files = {n.source_file for n in source.linked.nodes}
     data = _Snapshot(
         nodes=source.linked.nodes,
@@ -163,7 +173,15 @@ def _edge_groups(data: _Snapshot) -> dict[tuple[str, str, str], list[DependencyE
 
 def _meaning(edges: list[DependencyEdge]) -> set[tuple[object, ...]]:
     return {
-        (edge.certainty, edge.confidence, e.rule_id, e.adapter)
+        (
+            edge.certainty, edge.confidence, e.rule_id, e.adapter,
+            json.dumps(
+                {key: edge.metadata[key] for key in (
+                    "access", "operation", "fingerprint", "call_shape",
+                ) if key in edge.metadata},
+                sort_keys=True,
+            ),
+        )
         for edge in edges
         for e in edge.evidence
     }

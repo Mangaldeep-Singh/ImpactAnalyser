@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 
 import pytest
 from conftest import git
@@ -8,8 +9,39 @@ from test_git_history import snapshot
 from typer.testing import CliRunner
 
 from impactanalyser.cli.main import app
+from impactanalyser.governance import SignoffRequest
+from impactanalyser.history.comparison import compare_repository
 from impactanalyser.history.git_reader import GitReader, HistoryError
-from impactanalyser.history.index import HistoryIndex, repository_id
+from impactanalyser.history.index import HistoryIndex, ReportArchive, repository_id
+
+
+def test_prune_expired_report_bundle_preserves_live_rows_and_audit(repository, tmp_path):
+    reader = GitReader(repository[0])
+    path = tmp_path / "reports.sqlite"
+    index = HistoryIndex(path, reader)
+    expired, live = (compare_repository(reader, "base", "HEAD") for _ in range(2))
+    for report, expiry in ((expired, 10), (live, 11)):
+        index.save_report(str(report.report_id), report.as_json(), expiry,
+                          options=(True, False, False), detail_payload="{}")
+    archive = ReportArchive(path)
+    archive.record_signoff(expired, SignoffRequest(
+        gate_id="/diagnostics/0", reviewer="reviewer", decision="approved", rationale="Reviewed",
+    ), datetime.fromtimestamp(9, UTC))
+    assert index.prune_expired_reports(now=10) == 1
+    assert index.prune_expired_reports(now=10) == 0
+    assert archive.lookup(str(expired.report_id), 0) is None
+    assert archive.lookup(str(live.report_id), 10).report == live
+    assert len(archive.signoffs(expired)) == 1
+    with closing(sqlite3.connect(path)) as db:
+        for table in ("reports", "report_options", "report_details", "report_origins"):
+            assert db.execute(f"SELECT report_id FROM {table}").fetchall() == [
+                (str(live.report_id),),
+            ]
+        db.execute("PRAGMA user_version=99")
+    before = path.read_bytes()
+    with pytest.raises(HistoryError, match="Unsupported"):
+        index.prune_expired_reports(now=20)
+    assert path.read_bytes() == before
 
 
 def test_index_incremental_and_diverged(repository, tmp_path):

@@ -138,6 +138,17 @@ def compare(
 
 
 @app.command()
+def prune(
+    index: Annotated[Path, typer.Option(help="Path to an existing external history database.")],
+    repo: Path = Path("."),
+) -> None:
+    """Remove expired reports from the local history database."""
+    with _errors():
+        count = HistoryIndex(index, GitReader(repo)).prune_expired_reports()
+    typer.echo(f"Expired reports pruned: {count}")
+
+
+@app.command()
 def commit(
     sha: str,
     repo: Path = Path("."),
