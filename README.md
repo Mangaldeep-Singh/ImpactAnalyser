@@ -18,6 +18,7 @@ screenshots, and the output interpretation manual.
 - PostgreSQL and Oracle analysis adapters
 - Cross-layer dependency graph with evidence and confidence
 - Grounded offline risk synthesis, migration recommendations, and structural verification
+- Working-tree previews, revision-bound manual approvals, offline reports, and CI/SARIF gates
 - CLI, FastAPI service, and Streamlit dashboard
 
 Oracle analysis covers supported PL/SQL declarations and references.
@@ -33,6 +34,43 @@ python -m pip install -e '.[dev,dashboard]'
 impactanalyser --help
 pytest
 ```
+
+## Windows PowerShell quickstart
+
+From the ImpactAnalyser checkout, install the CLI and dashboard and set
+the repository scope in the same terminal that launches the app. The
+example limits access to ClearLedger and keeps reports outside it.
+
+```powershell
+Set-Location 'D:\Build_with_codex\ImpactAnalyser'
+python -m venv .venv
+& .\.venv\Scripts\python.exe -m pip install '.[dashboard]'
+$ia = '.\.venv\Scripts\impactanalyser.exe'
+$repo = 'D:\Build_with_codex\ClearLedger'
+$env:IMPACTANALYSER_REPOSITORY_ROOT = $repo
+$env:IMPACTANALYSER_STORE_DIR = Join-Path $env:LOCALAPPDATA 'ImpactAnalyser\reports'
+$index = Join-Path $env:TEMP "impact-history-$PID.sqlite"
+$json = Join-Path $env:TEMP "impact-comparison-$PID.json"
+& $ia version-info
+& $ia scan $repo --format json
+& $ia profile $repo --ref polyglot-main --format json
+& $ia callers fetchMerchantExposure --repo $repo --ref polyglot-main --format json
+& $ia history compare feature/polyglot-drop-risk-tier --base polyglot-main --repo $repo --index $index --format json |
+    Set-Content -Encoding utf8NoBOM $json
+& $ia ci gate $json --sarif-output (Join-Path $env:TEMP "impact-$PID.sarif")
+& $ia export $json --format html --output (Join-Path $env:TEMP "impact-$PID.html")
+```
+
+The example drop can return a CI policy block. In each PowerShell terminal,
+set the same environment variables before running one of these commands.
+
+```powershell
+& .\.venv\Scripts\impactanalyser.exe serve --port 8000
+& .\.venv\Scripts\impactanalyser.exe ui --port 8501
+```
+
+Open the [FastAPI reference](http://127.0.0.1:8000/docs) or the
+[Streamlit dashboard](http://127.0.0.1:8501/).
 
 ## Safety boundary
 
@@ -51,7 +89,8 @@ The first release is read-only. It analyzes checked-out repository files and sup
 
 See the [roadmap](docs/roadmap.md) for stage gates, [architecture](docs/architecture.md)
 for component maturity, [testing](docs/testing.md) for verification commands,
-and [changelog](CHANGELOG.md) for unreleased changes.
+and [changelog](CHANGELOG.md) for unreleased changes. See
+[maintenance](docs/maintenance.md) for compatibility, triage and release procedures.
 
 ## Architecture contracts
 
