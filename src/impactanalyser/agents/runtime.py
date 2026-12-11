@@ -150,8 +150,15 @@ def _requests(report: CompareReport, budgets: Budgets) -> tuple[list[Request], i
             f
             for f in facts
             if role == Role.RISK
-            or (role == Role.SCHEMA and f.target_id.startswith(("pg://", "oracle://")))
-            or (role == Role.APPLICATION and f.consumer_id.startswith(("api://", "py://", "ml://")))
+            or (
+                role == Role.SCHEMA and f.target_id.startswith(("pg://", "oracle://", "mysql://",
+                                                               "tsql://"))
+            )
+            or (
+                role == Role.APPLICATION and f.consumer_id.startswith(
+                    ("api://", "py://", "ml://", "ts://", "js://", "java://")
+                )
+            )
         )
         if role == Role.RISK:
             subset += tuple(diagnostics)

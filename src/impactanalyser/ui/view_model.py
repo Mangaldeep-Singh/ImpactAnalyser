@@ -70,7 +70,12 @@ def _consumer_family(finding: ImpactFinding, file: str) -> tuple[str, str]:
         )),
         ("migrations", migration(source, "") is not None),
         ("python", source.suffix.lower() == ".py"),
+        ("typescript", identity.startswith("ts://") or "typescript" in adapters),
+        ("javascript", identity.startswith("js://") or "javascript" in adapters),
+        ("java", source.suffix.lower() == ".java" or identity.startswith("java://")),
         ("openapi", "openapi" in adapters or identity.startswith("api://")),
+        ("mysql", "mysql" in adapters or identity.startswith("mysql://")),
+        ("tsql", "tsql" in adapters or identity.startswith("tsql://")),
         ("oracle_plsql", "oracle" in adapters or identity.startswith("oracle://")),
         ("postgresql", "postgres" in adapters or identity.startswith("pg://")),
     )

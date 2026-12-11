@@ -25,6 +25,9 @@ _FINDING_LABELS = {
     "behavioral_body_change": "Callable body review",
     "behavioral_write_to_read": "Data write to reader",
     "python_signature_break": "Python signature compatibility",
+    "typescript_signature_break": "TypeScript signature compatibility",
+    "javascript_signature_break": "JavaScript signature compatibility",
+    "java_signature_break": "Java signature compatibility",
     "ml_training_serving_skew": "Training-serving skew",
 }
 _LAYER_LABELS = {"api": "API", "backend": "Backend", "database": "Database", "ml": "ML / Notebooks"}
@@ -55,7 +58,7 @@ def _caller_lookup(service: ReportService) -> None:
             st.error(message)
     report = st.session_state.get("caller_report")
     if not isinstance(report, CallerReport):
-        st.info("Choose a committed ref and enter a Python or Oracle callable.")
+        st.info("Choose a committed ref and enter a callable name or canonical ID.")
         return
     st.subheader("Static callers")
     st.text(report.target_canonical_id)
