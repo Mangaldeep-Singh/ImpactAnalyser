@@ -1,6 +1,13 @@
 # Architecture
 
-The target is an offline Python analysis pipeline. Inventory and Git history run through their own CLI commands. History comparison reads raw Git blobs, dispatches isolated source adapters, links observations, and compares incoming dependency paths. Runtime synthesis, planning and static verification are available through the CLI. The local API and dashboard use the same comparison and report services.
+ImpactAnalyser uses an offline Python analysis pipeline. Inventory and Git
+history run through their own CLI commands. History comparison reads raw
+Git blobs, dispatches isolated source adapters, links observations, and
+compares incoming dependency paths. Runtime synthesis, planning and static
+verification are available through the CLI. The local API and dashboard
+use the same comparison and report services. The
+[release procedure](maintenance.md) documents clean-install verification
+and the hosted CI gates.
 
 ```mermaid
 flowchart LR
@@ -32,7 +39,7 @@ flowchart LR
 | Migration planner and verification | Findings → staged recommendations → claims checked against evidence and test results | The planner generates phased rollout and rollback gates. Verification checks report identity, plan structure and supplied source evidence. Operational checks require manual evidence. A nullable addition can qualify for an additive plan while unresolved evidence retains its manual gates. |
 | CLI | Local inputs → text or JSON | Inventory and local history comparison commands run. History comparison returns source impact and can persist its report with an explicit index path outside the checkout. |
 | FastAPI and Streamlit | Validated requests → common reports → dashboard views | Loopback FastAPI and Streamlit share typed reports, witnessed paths and scoped manual gates. |
-| SQLite metadata and analysis history | Private store outside scanned checkout | Local history and report persistence run. The broader history index remains proposed. |
+| SQLite metadata and analysis history | Private store outside scanned checkout | [ADR-006](adr/0006-git-history-index.md) is accepted. Cold/warm query equivalence, expiry pruning, rebuild and future-schema refusal are verified locally. |
 
 [Accepted decisions](architecture_decisions.md) specify dialect-aware canonical IDs, isolated adapters, a separate linker and structured evidence (file, line, snippet, rule ID where applicable). Keep ambiguous references unresolved. An inferred or unknown hop limits the certainty of its entire path; confidence is a separate bounded measure. [Feasibility](feasibility-study.md) records parser boundaries. The read-only boundary excludes production connections, migration execution and writes into scanned repositories.
 

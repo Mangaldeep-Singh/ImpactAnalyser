@@ -52,3 +52,17 @@ python scripts/log_check.py "Parser, graph and caller budgets pass" python scrip
 
 Logs `test-logs/20261211T171159Z-f81862a1.log` (history) and
 `test-logs/20261211T171159Z-5d429682.log` (parser, graph and callers).
+
+## Post-review rerun
+
+The same workloads passed on `c00d080` with Windows and Python 3.15.0.
+
+| Workload | Observed result |
+|---|---|
+| History | Cold 35.664 s, index build 47.972 s, warm 1.147/1.144/1.212 s (median 1.147 s), SQLite 1,961,984 bytes. Exact cold/warm equality with 24 occurrences and two lifecycle events. One expired report pruned and partial coverage verified. |
+| Parsers | 0.141/0.160/0.159 s, 1,762.02 files/s median across 280 artifacts. |
+| Reverse graph | 0.048/0.052/0.057 s for 2,400 consumers in a 2,401-node graph. |
+| Caller lookup | 0.443/0.485/0.471 s for 150 upstream callers, 15 direct. |
+
+Logs `test-logs/20261211T173732Z-1cfd73d7.log` (history) and
+`test-logs/20261211T173732Z-45806d6a.log` (parser, graph and callers).

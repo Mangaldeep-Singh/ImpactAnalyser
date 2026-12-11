@@ -338,3 +338,51 @@ The [workflow guide](user-guide/workflow-governance.md) documents local
 operator identities, partial coverage, report transfer and CI setup.
 Hosted branch protection is configured by the consuming CI environment.
 Continue with the Wave 5 testing and release quality gates.
+
+## 2026-12-11 — Stage 8 closure and Wave 5 local release hardening
+
+`47e45fc` verified history lifecycle queries, incomplete source coverage,
+expiration cleanup, cold rebuild and future schema refusal. `521dfa5`
+added the seven-case CLI/API/Streamlit parity matrix and moved Starlette
+tests to HTTPX2. `f7d6bad` added release boundary regressions, recorded
+scale measurements and accepted ADR-006. `26a9543` added multi-platform
+CI, tagged package verification, isolated wheel smoke and maintenance
+procedures. The workflow definitions passed actionlint 1.7.12
+(`test-logs/20261211T171925Z-01b95907.log`).
+
+Independent Stage 18 review covered the integrated tree at
+`26a95434eec0206bb281d1345e5a8a23386b169b`. The reviewer traced
+application, adapter, analysis, storage, presentation and release surfaces
+and reproduced risks by static inspection. The review fixes:
+
+- Bound OpenAPI alias hashing and report partial inference for cyclic or
+  oversized contract graphs.
+- Refuse executive and SARIF output under nested checkouts or separate Git
+  metadata connected to the scan.
+- Preserve omissions as partial coverage in sparse previews and retain
+  actual working-tree deletions.
+- Keep immutable encoding and binary gaps in the cache, retry missing Git
+  objects, and move source observations to a new generation.
+
+The non-blocking unsupported-family observation is documented in the
+[workflow guide](user-guide/workflow-governance.md). The CI policy retains
+its supported-analysis scope. A stricter unsupported-change rule remains
+a separate policy decision.
+
+Final verification at `c00d080`:
+
+| Check | Result | Local log |
+|---|---|---|
+| `.venv/Scripts/python.exe -m pytest -v -rs` | 328 passed, 1 skipped in 335.36s (0:05:35), zero warnings. The native symlink fixture skipped with WinError 1314. | `test-logs/20261211T173735Z-67fccfbb.log` |
+| `.venv/Scripts/python.exe -m ruff check src tests` | All checks passed! | `test-logs/20261211T173732Z-312bb68e.log` |
+| `.venv/Scripts/mypy.exe src/impactanalyser` | Success: no issues found in 65 source files | `test-logs/20261211T173732Z-4aba94c2.log` |
+| Isolated wheel and sdist | Fresh install and pip check passed. Version, inventory, profile, callers, history, CI/SARIF, FastAPI and Streamlit smoke checks passed. Temporary environment removed. | `test-logs/20261211T173737Z-02f6616f.log` |
+| ClearLedger | Nine comparisons, three profiles and four caller lookups matched expectations. CI gate returned the expected blocking result and emitted SARIF 2.1.0. ClearLedger main stayed at `8743074` with unchanged index and clean status. | `test-logs/20261211T173732Z-6971659c.log` |
+
+The [security and performance record](security-and-performance.md) includes
+post-review benchmark timings, workload bounds and exact log paths.
+
+Hosted GitHub Actions execution on Windows, Linux and macOS, native
+Windows symlink privileges, release deployment approval and the first
+maintenance cycle remain open. The [roadmap](roadmap.md) keeps the
+corresponding acceptance stages in progress.

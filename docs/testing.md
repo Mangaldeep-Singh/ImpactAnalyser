@@ -19,10 +19,13 @@ pytest discovers tests under tests/ with src on its path. mypy is a development 
 | Integration, CLI and end-to-end | Seven disposable repositories exercise CLI, SQLite, FastAPI, Streamlit, synthesis, migration, sign-off and CI/SARIF | Keep finding, revision and gate counts identical across surfaces. Exercise the installed wheel separately. |
 | Git history | Disposable revision fixtures and a measured cold/warm benchmark | Recheck the [Stage 8 contract](git-history-engine.md), including lifecycle events, report expiry and partial coverage. |
 | Regression and property checks | Deterministic inventory comparison | Retain a minimized synthetic fixture per defect. Permute inputs and assert invariant output, using parametrization before adding dependencies. |
-| Security | Read-error simulations and conditional link-loop test | Exercise links, junctions, bounded reads and inert source; verify no repository writes, secret leakage or unintended execution. |
-| Performance | No recorded benchmark baseline | Fix workload, interpreter and graph shape; report elapsed-time spread, peak memory and output equivalence. |
+| Security | Read-only checkout snapshots, benign helper tripwires, path controls, budget and encoding fixtures | Verify no checkout writes, secret leakage in errors or unintended execution. Record the native symlink gate separately. |
+| Performance | Recorded cold/warm history, parser, reverse graph and caller data | Meet the [scale budgets](security-and-performance.md) and preserve output equivalence. |
 
-Use synthetic repositories and supplied schema/API artifacts. Keep credentials and production data out of fixtures. CI configuration is pending. Use the [strategy template](templates/testing-strategy-template.md) for stage-specific gates.
+Use synthetic repositories and supplied schema/API artifacts. Keep credentials
+and production data out of fixtures. The CI definitions cover Windows, Linux
+and macOS. Hosted runs remain pending. Use the
+[strategy template](templates/testing-strategy-template.md) for stage-specific gates.
 
 ### Stage 8 acceptance fixtures
 

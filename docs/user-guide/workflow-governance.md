@@ -19,7 +19,8 @@ The base ref is used directly in a preview. The report carries
 `working_tree_digest` over captured source inputs. The `preview_note`
 identifies the restriction on release sign-off. The report distinguishes missing
 and unavailable files. Oversized, unreadable, and non-UTF-8 inputs can make
-coverage partial. The capture reads each file within size bounds. If files
+coverage partial. Non-materialized sparse-checkout files also produce
+partial coverage. The capture reads each file within size bounds. If files
 change during a scan, rerun the preview once the edits are saved. Previews
 cannot receive release sign-off or pass the CI merge gate.
 
@@ -108,6 +109,10 @@ Rejected current sign-offs block regardless of the pending-gate option.
 An exported JSON report supplies evidence. The configured local archive
 supplies approvals when it contains the same report and exact revision
 pair. A fresh standalone CI report starts with pending gates.
+
+Coverage describes supported static analysis. The repository profile lists
+recognized file families without adapters. Use that profile alongside the
+decision when a pull request changes an unsupported family.
 
 The gate writes SARIF before returning a policy failure. To generate the
 artifact separately, run
