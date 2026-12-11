@@ -4,6 +4,15 @@
 
 ## Canonical IDs and evidence
 
+Wave B adds `ts://module.path:SymbolName`, `js://module.path:SymbolName`,
+and `java://package.ClassName#methodName`. An overloaded Java method may
+include parameter types to distinguish its declaration. A MySQL column can
+use `mysql://reporting/merchant_summary/column/legacy_metric` and a T-SQL
+column can use `tsql://dbo/treasury_control/column/legacy_control`. The
+adapters preserve source spelling where deployment case and collation
+rules are unknown. Inspect the evidence to identify the matched declaration
+or call.
+
 | Example | Meaning |
 |---|---|
 | `pg://billing/merchant_accounts/column/risk_tier_code` | PostgreSQL column. Unquoted identifiers fold to lowercase. |
@@ -88,6 +97,7 @@ reach ML components.
 | `behavioral_body_change` | A static callable body changed and surviving callers may observe different behavior. At most inferred. | Compare both bodies and run focused behavioral tests on callers. |
 | `behavioral_write_to_read` | A new or modified static data write may affect surviving readers and their callers. At most inferred. | Inspect `writer.writer_id`, `writer.operation` and `writer.evidence` for the originating head write. Then inspect the reader evidence and graph hops to understand which predicates or results may change. |
 | `python_signature_break` | A callable's parameter contract changed. A confirmed direct call binds to the old signature and fails against the new one. | Inspect the head call arguments. For unpacking or indirect calls, confirm the actual argument shape before rollout. |
+| `typescript_signature_break`, `javascript_signature_break`, `java_signature_break` | A callable's positional or type contract changed. Static incompatibility can establish a direct TypeScript or Java break. JavaScript arity changes and unresolved dispatch require review. | Check the head call shape, Java overload, and whether spread arguments or dynamic dispatch affect the result. |
 
 Caller lookup reports `commit_sha`, the target occurrence and canonical IDs,
 all `direct_calls`, and one strongest chain in `callers` per reachable

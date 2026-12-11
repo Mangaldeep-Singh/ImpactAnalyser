@@ -80,6 +80,23 @@ Inspect `$LASTEXITCODE` immediately after the command when scripting. Check
 the report's verification and coverage fields as well as the process result.
 The [output manual](outputs.md#exit-codes-and-http-errors) explains each code.
 
+## Polyglot analysis
+
+The profile includes TypeScript, JavaScript, Java, MySQL, and T-SQL when
+the selected commit contains detected files in those families. Pass the
+returned keys to the optional `languages` comparison filter.
+For example, `--languages java,typescript,openapi,postgresql` scopes a
+comparison to Spring handlers, TypeScript clients, API contracts and
+PostgreSQL. Keep all detected languages selected when you need the full
+cross-layer path. Filtered comparisons can have partial coverage.
+
+Examples of supported cross-layer paths include a TypeScript HTTP call through
+an OpenAPI operation and Spring handler to a PostgreSQL column, and native
+MySQL or T-SQL migration changes back to their reporting queries. Static
+TypeORM mappings and literal Prisma raw SQL are supported. Prisma model
+calls without a mapping, dynamic JDBC queries, JPQL and remote SQL Server
+relations can require manual review.
+
 ## HTTP endpoint reference
 
 Use the [OpenAPI docs](http://127.0.0.1:8000/docs) to explore request and

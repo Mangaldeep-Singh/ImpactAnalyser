@@ -101,6 +101,22 @@ contract. Operational verification requires manual evidence.
 
 ## Callable and data-write impact
 
+TypeScript, JavaScript, and Java use precompiled tree-sitter grammars.
+The adapters emit declarations, static calls, and cross-layer references
+with source spans. The linker resolves shared operation IDs across Spring
+handlers, OpenAPI descriptions, and TypeScript clients. Java overloads
+retain distinct signature identities. Static incompatibilities can be
+confirmed. Calls with unresolved dispatch or argument shape require review.
+
+The SQL registry routes MySQL and T-SQL to dialect-aware SQLGlot analysis.
+Schema identity preserves source spelling for these dialects because
+deployment case and collation settings vary. Replay applies supported
+Flyway and Liquibase changes and feeds the existing read/write graph.
+Dynamic SQL and remote database identities remain unknown.
+Java dispatch that needs a classpath, Java JPQL without a native query,
+and Prisma model calls without a static mapping require manual review.
+Foreign repository code and database scripts remain read-only inputs.
+
 The isolated adapters emit call and access observations. The linker resolves
 them to consumer-to-dependency edges while preserving dialect and application
 scope. Reverse traversal starts at the dependency. A comparison requires

@@ -82,6 +82,10 @@ findings within the reported totals. Inspect these for possible side effects.
 
 ## Caller lookup
 
+Use a TypeScript, JavaScript, or Java callable name or a canonical ID in
+the caller workflow. If a Java name is overloaded, choose a fully
+qualified ID with the parameter types shown in the lookup message.
+
 Choose **Look up callers** and provide the same local repository path as for
 a comparison. **Branch or ref** selects one committed revision. Enter a
 simple name such as `fetch_merchant_exposure`, a qualified Oracle name such

@@ -260,3 +260,44 @@ Original branch tips were preserved and the ClearLedger checkout is clean.
 Static analysis does not validate runtime feature distributions, model
 artifacts, dynamic notebooks, or arbitrary dbt templates. Continue with the
 Wave 5 quality gates.
+
+## 2026-12-11 — Feature Wave B / Polyglot static analysis
+
+`c6d414e` added MySQL and SQL Server T-SQL extraction, migration replay,
+and read/write impact. `da2bcbe` added TypeScript and JavaScript extraction,
+caller and signature impact, and SQL and OpenAPI links. `ae6d78a` added
+Java overloads, JPA mappings, native SQL, and Spring endpoint links.
+`67fbcf1` integrated the new families into the dashboard and grounded
+synthesis. Report storage remains at v1.
+
+Independent review covered `aa2856d..67fbcf1`. Commit `d1cc103` added
+regressions and fixes for Java dispatch certainty and overload replay,
+imported TypeScript class receivers, database client provenance, Java
+method-local SQL constants, bracket and remote T-SQL name routing, and
+native column nullability. Source edits to existing migration files remain
+review gates under the existing migration policy.
+
+`.venv/Scripts/python.exe -m pytest -v -rs` returned
+`300 passed, 1 skipped, 1 warning in 241.04s (0:04:01)`, including the
+read-only ClearLedger inventory test. The Windows symlink test skipped
+with WinError 1314 and Starlette reported its HTTPX TestClient deprecation.
+`.venv/Scripts/python.exe -m ruff check src tests` returned
+`All checks passed!`. `.venv/Scripts/mypy.exe src/impactanalyser` returned
+`Success: no issues found in 56 source files`. The guide check validated
+13 local documentation links and anchors.
+
+ClearLedger fixture branches are `polyglot-main` at `d7870e8`,
+`feature/polyglot-drop-risk-tier` at `f411684`, and
+`feature/polyglot-java-ts-and-sql-break` at `496611d`. The first comparison
+returned 35 findings (15 confirmed, 20 inferred), spanning PostgreSQL,
+Python, Java/Spring, OpenAPI, TypeScript and ML. The second returned one
+confirmed Java signature break and two inferred SQL schema impacts.
+Caller lookup found one direct Java site and two TypeScript callers
+(one direct and one transitive). AppTest rendered the first report with
+the detected language selector. The original four branches, both ML
+branches, and the no-change control retained their expected finding
+counts. ClearLedger remained clean on `main` at `8743074`.
+
+Static coverage remains partial for dynamic dispatch, reflection,
+computed SQL, Prisma model calls without mappings, and cross-server SQL.
+Continue with the Wave 5 quality gates.
