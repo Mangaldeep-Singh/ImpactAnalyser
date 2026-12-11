@@ -56,6 +56,10 @@ def compare_repository(
         **resolved.model_dump(),
         comparison_mode="working_tree" if working_tree else "committed",
         working_tree_digest=digest,
+        preview_note=(
+            "Working-tree preview. Release sign-off requires a committed comparison."
+            if working_tree else None
+        ),
         files=files,
         report_id=uuid4(),
         created_at=datetime.now(UTC),

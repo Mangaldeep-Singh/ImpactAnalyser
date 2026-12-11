@@ -204,6 +204,7 @@ class CompareReport(Comparison):
     parse_failures: list[RevisionParseFailure] = Field(default_factory=list)
     comparison_mode: Literal["committed", "working_tree"] = "committed"
     working_tree_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    preview_note: str | None = Field(default=None, max_length=200)
 
     @model_serializer(mode="wrap", when_used="json")
     def _serialize(self, handler: SerializerFunctionWrapHandler):
@@ -213,6 +214,7 @@ class CompareReport(Comparison):
         if self.comparison_mode == "committed":
             payload.pop("comparison_mode", None)
             payload.pop("working_tree_digest", None)
+            payload.pop("preview_note", None)
         return payload
 
     @model_validator(mode="after")

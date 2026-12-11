@@ -79,15 +79,16 @@ def test_preview_interfaces(dirty_repository, tmp_path, monkeypatch):
     args = ["history", "compare", "--working-tree", "--base", "HEAD", "--repo", str(repo)]
     cli = CliRunner().invoke(app, [*args, "--format", "json"])
     assert cli.exit_code == 0, cli.output
-    assert json.loads(cli.output)["comparison_mode"] == "working_tree"
+    payload = json.loads(cli.output)
+    assert payload["comparison_mode"] == "working_tree"
+    assert "Release sign-off requires a committed comparison" in payload["preview_note"]
     assert CliRunner().invoke(app, [*args, "HEAD"]).exit_code == 2
     client = TestClient(create_app(ReportService(tmp_path / "reports", tmp_path)))
     body = {"repo_path": str(repo), "base": "HEAD", "working_tree": True}
     response = client.post("/v1/compare", json=body)
     assert response.status_code == 201, response.text
-    assert response.json()["report"]["working_tree_digest"] == (
-        json.loads(cli.output)["working_tree_digest"]
-    )
+    for field in ("working_tree_digest", "preview_note"):
+        assert response.json()["report"][field] == payload[field]
     assert client.post("/v1/compare", json={**body, "head": "HEAD"}).status_code == 422
     testing = pytest.importorskip("streamlit.testing.v1")
     monkeypatch.setenv("IMPACTANALYSER_REPOSITORY_ROOT", str(tmp_path))
