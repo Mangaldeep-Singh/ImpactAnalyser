@@ -87,11 +87,7 @@ def read_snapshot(
     *,
     languages: Collection[str] | None = None,
 ) -> SourceSnapshot:
-    selected = validate_languages(languages) if languages is not None else None
-    items = []
-    issues = []
-    failures = []
-    sources = {}
+    issues: list[Diagnostic] = []
     context = {}
     total = 0
     for name, mode, oid, size in tree_entries(reader, sha):
@@ -122,6 +118,19 @@ def read_snapshot(
                 )
             )
             continue
+    return analyze_snapshot(context, issues, languages=languages)
+
+
+def analyze_snapshot(
+    context: dict[str, str],
+    issues: list[Diagnostic],
+    *,
+    languages: Collection[str] | None = None,
+) -> SourceSnapshot:
+    selected = validate_languages(languages) if languages is not None else None
+    items = []
+    failures = []
+    sources = {}
     for name, source in context.items():
         family = None
         try:

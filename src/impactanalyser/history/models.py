@@ -37,15 +37,15 @@ class Comparison(HistoryRecord):
     requested_head: str
     base_tip_sha: str
     merge_base_sha: str
-    head_sha: str
+    head_sha: str | None
     branch: str | None
-    comparison_policy: Literal["unique_merge_base"] = "unique_merge_base"
+    comparison_policy: Literal["unique_merge_base", "explicit_base"] = "unique_merge_base"
 
 
 class FileDelta(HistoryRecord):
-    evidence_kind: Literal["history"] = "history"
+    evidence_kind: Literal["history", "working_tree"] = "history"
     parent: str | None
-    child: str
+    child: str | None
     kind: str
     old_path: str | None
     new_path: str | None
@@ -202,16 +202,26 @@ class CompareReport(Comparison):
     safe_additions: list[SourceFindingEvidence] = []
     graph: BlastRadius | None = None
     parse_failures: list[RevisionParseFailure] = Field(default_factory=list)
+    comparison_mode: Literal["committed", "working_tree"] = "committed"
+    working_tree_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_serializer(mode="wrap", when_used="json")
     def _serialize(self, handler: SerializerFunctionWrapHandler):
         payload = handler(self)
         if not self.parse_failures:
             payload.pop("parse_failures", None)
+        if self.comparison_mode == "committed":
+            payload.pop("comparison_mode", None)
+            payload.pop("working_tree_digest", None)
         return payload
 
     @model_validator(mode="after")
     def validate_graph(self) -> "CompareReport":
+        preview = self.comparison_mode == "working_tree"
+        if preview != (self.head_sha is None) or preview != (self.working_tree_digest is not None):
+            raise ValueError("Comparison head and working-tree identity disagree")
+        if preview != (self.comparison_policy == "explicit_base"):
+            raise ValueError("Comparison policy and mode disagree")
         graph = self.graph
         if graph is None:
             return self

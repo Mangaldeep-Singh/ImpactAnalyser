@@ -168,6 +168,11 @@ class GitReader:
             raise HistoryError("Invalid blob object ID")
         return self._git("cat-file", "blob", oid)
 
+    def working_paths(self) -> list[str]:
+        """Enumerate index paths and non-ignored untracked paths without refreshing the index."""
+        output = self._git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+        return sorted({_decode_utf8_path(path) for path in output.split(b"\0") if path})
+
     def resolve(self, selector: str) -> str:
         if not _SELECTOR.fullmatch(selector) or selector.startswith("-"):
             raise HistoryError("Invalid revision selector")

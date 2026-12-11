@@ -15,6 +15,7 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
 from impactanalyser.agents import Synthesis, synthesize
@@ -50,11 +51,18 @@ class CompareRequest(BaseModel):
 
     repo_path: str = Field(min_length=1, max_length=4096)
     base: str = Field(default="main", min_length=1, max_length=512)
-    head: str = Field(default="HEAD", min_length=1, max_length=512)
+    head: str | None = Field(default=None, min_length=1, max_length=512)
+    working_tree: bool = False
     include_synthesis: bool = False
     include_plan: bool = False
     include_verification: bool = False
     languages: list[str] | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def _head_mode(self) -> "CompareRequest":
+        if self.working_tree and self.head is not None:
+            raise ValueError("Omit head for a working-tree preview")
+        return self
 
     @field_validator("languages")
     @classmethod
@@ -215,6 +223,7 @@ class ReportService:
         try:
             report = compare_repository(
                 reader, request.base, request.head, languages=request.languages,
+                working_tree=request.working_tree,
             )
         except (HistoryError, OSError, ValueError) as exc:
             raise InvalidComparison("Revisions are invalid or unavailable for comparison") from exc

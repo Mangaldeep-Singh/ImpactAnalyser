@@ -140,8 +140,18 @@ def _comparison(service: ReportService) -> None:
     st.subheader("Compare revisions")
     repo = st.text_input("Local repository path", value=".", max_chars=4096)
     base = st.text_input("Base branch or ref", value="main", max_chars=512)
-    head = st.text_input("Target branch or ref", value="HEAD", max_chars=512)
-    languages = _profile_languages(service, repo, base, head)
+    preview = st.toggle(
+        "Preview uncommitted local changes (working tree)",
+        key="working_tree",
+        on_change=st.session_state.pop,
+        args=("active_report", None),
+    )
+    head = st.text_input("Target branch or ref", value="HEAD", max_chars=512, disabled=preview)
+    if preview:
+        languages = None
+        st.caption("The preview analyzes all supported source families present on disk.")
+    else:
+        languages = _profile_languages(service, repo, base, head)
     with st.form("compare"):
         synthesis = st.checkbox("Offline AI synthesis", value=True)
         plan = st.checkbox("Migration planning", value=True)
@@ -150,12 +160,13 @@ def _comparison(service: ReportService) -> None:
     if submitted:
         st.session_state.pop("active_report", None)
         try:
-            with st.spinner("Comparing committed revisions…"):
+            with st.spinner("Analyzing working tree…" if preview else "Comparing revisions…"):
                 detail = service.compare(
                     CompareRequest(
                         repo_path=repo,
                         base=base,
-                        head=head,
+                        head=None if preview else head,
+                        working_tree=preview,
                         include_synthesis=synthesis,
                         include_plan=plan,
                         include_verification=verify,
@@ -210,11 +221,17 @@ def _stored_reports(service: ReportService) -> None:
 
 
 def _summary(detail: ReportDetail) -> None:
+    report = detail.report
+    preview = report.comparison_mode == "working_tree"
+    if preview:
+        st.warning("Working-tree preview. Release sign-off requires a committed comparison.")
     counts = summary(detail)
-    st.subheader(f"{detail.report.requested_base} → {detail.report.requested_head}")
+    target = "Working tree" if preview else report.requested_head
+    st.subheader(f"{report.requested_base} → {target}")
+    identity = f"Fingerprint {report.working_tree_digest}" if preview else f"Head {report.head_sha}"
     st.caption(
-        f"Head {detail.report.head_sha} · Base {detail.report.merge_base_sha}"
-        f" · Coverage {detail.report.coverage} · Report {detail.report.report_id}"
+        f"{identity} · Base {report.merge_base_sha}"
+        f" · Coverage {report.coverage} · Report {report.report_id}"
     )
     values: tuple[tuple[str, int | str], ...] = (
         ("Confirmed impacts", counts.confirmed),

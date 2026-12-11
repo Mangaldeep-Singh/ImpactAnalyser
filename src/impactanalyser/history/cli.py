@@ -43,7 +43,7 @@ class Report(BaseModel):
     coverage: str = "complete"
     diagnostics: list[Diagnostic]
     files: list[FileDelta]
-    head_sha: str
+    head_sha: str | None
     revision: Revision | None = None
     blame: list[BlameLine] | None = None
     report_id: str | None = None
@@ -55,6 +55,8 @@ class Report(BaseModel):
     base_tip_sha: str | None = None
     merge_base_sha: str | None = None
     comparison_policy: str | None = None
+    comparison_mode: str | None = None
+    working_tree_digest: str | None = None
     findings: list[dict[str, object]] | None = None
     safe_additions: list[SourceFindingEvidence] | None = None
     change_frequency: dict[str, int] | None = None
@@ -83,7 +85,11 @@ def _emit(report: Report, format: Format) -> None:
     if format == Format.json:
         typer.echo(report.as_json(indent=2))
         return
-    typer.echo(f"{report.head_sha} ({report.coverage})")
+    identity = report.head_sha
+    if report.comparison_mode == "working_tree":
+        typer.echo("Working-tree preview. Release sign-off requires a committed comparison.")
+        identity = report.working_tree_digest
+    typer.echo(f"{identity} ({report.coverage})")
     for delta in report.files:
         name = delta.new_path or delta.old_path
         typer.echo(f"{delta.kind} {name} [{delta.parent or 'root'}]")
@@ -97,16 +103,19 @@ def _emit(report: Report, format: Format) -> None:
 
 @app.command()
 def compare(
-    head: str,
+    head: Annotated[str | None, typer.Argument()] = None,
     base: str = "main",
     repo: Path = Path("."),
     format: Format = Format.text,
     index: Path | None = None,
+    working_tree: bool = False,
     languages: Annotated[
         list[str] | None, typer.Option(help="Language keys, comma-separated or repeated."),
     ] = None,
 ) -> None:
-    """Compare a local tip with its unique merge base."""
+    """Compare committed revisions or preview the current working tree against a base ref."""
+    if working_tree == (head is not None):
+        raise typer.BadParameter("Provide a head ref or --working-tree")
     selected = None
     if languages is not None:
         try:
@@ -117,7 +126,9 @@ def compare(
             raise typer.BadParameter(str(exc), param_hint="--languages") from exc
     with _errors():
         reader = GitReader(repo)
-        report = compare_repository(reader, base, head, languages=selected)
+        report = compare_repository(
+            reader, base, head, languages=selected, working_tree=working_tree,
+        )
         if index is not None:
             persist_comparison(report, reader, index)
         if format == Format.json:
@@ -229,7 +240,7 @@ def query(
             eligible = {
                 sha
                 for sha in {d.child for d in files}
-                if lower <= reader.revision(sha).timestamp < upper
+                if sha is not None and lower <= reader.revision(sha).timestamp < upper
             }
             files = [d for d in files if d.child in eligible]
         files = sorted(
@@ -239,7 +250,7 @@ def query(
         observed: dict[str, set[str]] = {}
         for delta in files:
             for name in (delta.old_path, delta.new_path):
-                if name is not None and (path is None or name == path):
+                if name is not None and delta.child is not None and (path is None or name == path):
                     observed.setdefault(name, set()).add(delta.child)
         _emit(
             Report(

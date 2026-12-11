@@ -6,32 +6,47 @@ from pathlib import Path
 from uuid import uuid4
 
 from impactanalyser.history.alterations import safe_additions
-from impactanalyser.history.git_reader import GitReader
+from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.impact import compare_sources
 from impactanalyser.history.index import HistoryIndex, repository_id
 from impactanalyser.history.ml_skew import detect_ml_skew
 from impactanalyser.history.models import (
     BlastRadius,
     CompareReport,
+    Comparison,
     ImpactFinding,
     RevisionParseFailure,
 )
 from impactanalyser.history.snapshot import read_snapshot
+from impactanalyser.history.working_tree import working_snapshot
 
 
 def compare_repository(
     reader: GitReader,
     base: str,
-    head: str,
+    head: str | None,
     *,
     include_graph: bool = True,
     languages: Collection[str] | None = None,
+    working_tree: bool = False,
 ) -> CompareReport:
-    resolved = reader.compare(base, head)
-    files = reader.diff(resolved.head_sha, resolved.merge_base_sha)
+    digest = None
+    if working_tree:
+        if head is not None:
+            raise HistoryError("A head ref cannot be combined with a working-tree preview")
+        base_sha = reader.resolve(base)
+        resolved = Comparison(
+            requested_base=base, requested_head="WORKING_TREE", base_tip_sha=base_sha,
+            merge_base_sha=base_sha, head_sha=None, branch=None, comparison_policy="explicit_base",
+        )
+        head_snapshot, files, digest = working_snapshot(reader, base_sha, languages=languages)
+    else:
+        resolved = reader.compare(base, head or "HEAD")
+        assert resolved.head_sha is not None
+        files = reader.diff(resolved.head_sha, resolved.merge_base_sha)
+        head_snapshot = read_snapshot(reader, resolved.head_sha, languages=languages)
     renames = {d.old_path: d.new_path for d in files if d.kind == "R" and d.old_path and d.new_path}
     base_snapshot = read_snapshot(reader, resolved.merge_base_sha, languages=languages)
-    head_snapshot = read_snapshot(reader, resolved.head_sha, languages=languages)
     graph = BlastRadius(nodes=[], edges=[], paths=[]) if include_graph else None
     findings, issues = compare_sources(base_snapshot, head_snapshot, renames, blast_radius=graph)
     impact_findings = [ImpactFinding.model_validate(finding) for finding in findings]
@@ -39,6 +54,8 @@ def compare_repository(
     scoped = any(issue.rule_id == "snapshot.language_scope" for issue in issues)
     return CompareReport(
         **resolved.model_dump(),
+        comparison_mode="working_tree" if working_tree else "committed",
+        working_tree_digest=digest,
         files=files,
         report_id=uuid4(),
         created_at=datetime.now(UTC),
@@ -68,6 +85,11 @@ def persist_comparison(
     options: tuple[bool, bool, bool] | None = None,
     detail_payload: str | None = None,
 ) -> None:
+    if report.comparison_mode == "working_tree" and any(
+        index.resolve().is_relative_to(root.resolve())
+        for root in (reader.root, reader.git_dir, reader.common_dir)
+    ):
+        raise HistoryError("The preview report store must be outside the scanned checkout")
     HistoryIndex(index, reader).save_report(
         str(report.report_id),
         report.as_json(),
