@@ -98,3 +98,36 @@ def test_dashboard_can_record_a_review(changed_repository, tmp_path, monkeypatch
     next(button for button in ui.button if button.label == "Record sign-off").click().run()
     assert not ui.exception and not ui.error
     assert ui.session_state["active_report"].verification.status == "ready"
+    assert any("1 approved" in item.value for item in ui.markdown)
+    git(repo, "commit", "--allow-empty", "-m", "new head after approval")
+    ui.run()
+    assert not ui.exception and not ui.error
+    assert next(value.value for value in ui.metric if value.label == "Verification") == (
+        "manual review"
+    )
+    assert any("1 stale" in item.value for item in ui.markdown)
+
+
+def test_signed_scope_exclusions_do_not_pass_structural_preflight(changed_repository, tmp_path):
+    repo, base = changed_repository
+    service = ReportService(tmp_path / "reports", tmp_path)
+    compared = TestClient(create_app(service)).post("/v1/compare", json={
+        "repo_path": str(repo), "base": base, "languages": ["typescript"],
+        "include_verification": True,
+    })
+    assert compared.status_code == 201, compared.text
+    from uuid import UUID
+
+    from impactanalyser.governance import SignoffRequest
+
+    identity = UUID(compared.json()["report"]["report_id"])
+    ledger = service.signoffs(identity)
+    assert ledger is not None and ledger.gates
+    for row in ledger.gates:
+        service.record_signoff(identity, SignoffRequest(
+            gate_id=row.gate_id, reviewer="reviewer", decision="approved", rationale="Reviewed",
+        ))
+    detail = service.get(identity)
+    assert detail is not None and detail.verification is not None
+    assert detail.verification.status == "manual_review"
+    assert any(check.name == "preflight.analysis_scope" for check in detail.verification.checks)

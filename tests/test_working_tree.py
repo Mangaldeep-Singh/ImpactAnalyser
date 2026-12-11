@@ -12,7 +12,7 @@ from impactanalyser.cli.main import app
 from impactanalyser.history.comparison import compare_repository
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.models import CompareReport
-from impactanalyser.history.working_tree import local_source
+from impactanalyser.history.working_tree import _windows_handle_in_checkout, local_source
 
 
 @pytest.fixture
@@ -113,3 +113,19 @@ def test_local_source_rejects_unsafe_paths_and_oversized_files(tmp_path):
     for path in ("../outside.py", "C:/outside.py", ".git/config", "big.py"):
         with pytest.raises(HistoryError):
             local_source(tmp_path, path, limit=5)
+
+
+def test_windows_handle_must_resolve_under_checkout(tmp_path):
+    import os
+
+    if os.name != "nt":
+        pytest.skip("Windows uses handle-based source containment")
+    root = tmp_path / "checkout"
+    root.mkdir()
+    outside = tmp_path / "outside.py"
+    outside.write_text("outside")
+    inside = root / "inside.py"
+    inside.write_text("inside")
+    with outside.open("rb") as foreign, inside.open("rb") as local:
+        assert not _windows_handle_in_checkout(foreign.fileno(), root)
+        assert _windows_handle_in_checkout(local.fileno(), root)

@@ -340,6 +340,14 @@ def _verify_release(
         status="passed" if current else "manual",
         detail="Reconfirm the base and target refs before release sign-off.",
     ))
+    if any(
+        diagnostic.file is None or diagnostic.rule_id == "snapshot.language_scope"
+        for diagnostic in report.diagnostics
+    ):
+        checks.append(Check(
+            name="preflight.analysis_scope", status="manual",
+            detail="Resolve repository-wide analysis gaps before release.",
+        ))
     if any(finding.certainty == Certainty.CONFIRMED for finding in report.findings):
         checks.append(Check(
             name="preflight.confirmed_impacts", status="manual",

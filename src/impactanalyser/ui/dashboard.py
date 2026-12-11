@@ -1,5 +1,7 @@
 """Streamlit entry point for local comparison and report inspection."""
 
+from collections import Counter
+
 import streamlit as st
 
 from impactanalyser.api.service import (
@@ -15,10 +17,11 @@ from impactanalyser.api.service import (
 )
 from impactanalyser.core.models import Certainty, DependencyEdge
 from impactanalyser.export.executive import ExecutiveFormat, render_executive
-from impactanalyser.governance import Decision, GateStatus, SignoffRequest
+from impactanalyser.governance import Decision, GateStatus, SignoffLedger, SignoffRequest
 from impactanalyser.history.callers import CallerReport
 from impactanalyser.history.models import SourceFindingEvidence
 from impactanalyser.languages.registry import REGISTRY, RepositoryProfile
+from impactanalyser.migration.planning import verify_migration
 from impactanalyser.ui.view_model import ImpactRow, blast_chart, filter_impacts, impacts, summary
 
 _FINDING_LABELS = {
@@ -400,11 +403,7 @@ def _source_context(service: ReportService, detail: ReportDetail, row: ImpactRow
             st.caption("The diff exceeded the display bounds. Use the source context for review.")
 
 
-def _downloads(service: ReportService, detail: ReportDetail) -> None:
-    try:
-        ledger = service.signoffs(detail.report.report_id)
-    except StoreUnavailable:
-        ledger = None
+def _downloads(detail: ReportDetail, ledger: SignoffLedger | None) -> None:
     for format, label, suffix, mime in (
         (ExecutiveFormat.MARKDOWN, "Markdown", "md", "text/markdown"),
         (ExecutiveFormat.HTML, "HTML", "html", "text/html"),
@@ -435,15 +434,20 @@ def _gate_rows(gates: list[GateDetail], statuses: dict[str, GateStatus] | None =
     )
 
 
-def _gates(service: ReportService, detail: ReportDetail) -> None:
+def _gates(service: ReportService, detail: ReportDetail, ledger: SignoffLedger | None) -> None:
     st.subheader(f"In-scope changed-target gates · {len(detail.gates.in_scope)}")
     report_id = detail.report.report_id
-    ledger = None
-    if detail.gates.in_scope:
-        try:
-            ledger = service.signoffs(report_id)
-        except StoreUnavailable:
-            st.caption("The sign-off ledger is unavailable.")
+    if detail.gates.in_scope and ledger is None:
+        st.caption("The sign-off ledger is unavailable.")
+    if ledger is not None and ledger.gates:
+        counts = Counter(row.status for row in ledger.gates)
+        colors: dict[GateStatus, str] = {
+            "pending": "orange", "approved": "green", "rejected": "red", "stale": "gray",
+        }
+        st.markdown(" ".join(
+            f":{color}-badge[{counts[status]} {status}]" for status, color in colors.items()
+            if counts[status]
+        ))
     _gate_rows(detail.gates.in_scope, {row.gate_id: row.status for row in ledger.gates}
                if ledger else None)
     if ledger is not None:
@@ -576,8 +580,19 @@ def main() -> None:
     if not isinstance(detail, ReportDetail):
         st.info("Run a comparison or load a stored report to inspect its impact.")
         return
+    try:
+        ledger = service.signoffs(detail.report.report_id)
+    except StoreUnavailable:
+        ledger = None
+    verification, plan = detail.verification, detail.migration_plan
+    if verification is not None and plan is not None:
+        if ledger is not None:
+            result = verify_migration(detail.report, plan, ledger=ledger)
+            detail = detail.model_copy(update={"verification": result})
+        elif verification.status == "ready":
+            detail = detail.model_copy(update={"verification": None})
     _summary(detail)
-    _downloads(service, detail)
+    _downloads(detail, ledger)
     graph, gates, brief, migration = st.tabs(
         [
             "Blast radius & code",
@@ -589,7 +604,7 @@ def main() -> None:
     with graph:
         _blast_radius(service, detail)
     with gates:
-        _gates(service, detail)
+        _gates(service, detail, ledger)
     with brief:
         _synthesis(detail)
     with migration:

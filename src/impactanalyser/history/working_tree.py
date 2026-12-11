@@ -35,9 +35,50 @@ def source_path(name: str) -> PurePosixPath:
     return relative
 
 
+def _open_local(root: Path, relative: PurePosixPath, flags: int) -> int:
+    if os.name == "nt":
+        return os.open(root.joinpath(*relative.parts), flags)
+    directory_only = getattr(os, "O_DIRECTORY", 0)
+    no_links = getattr(os, "O_NOFOLLOW", 0)
+    if not directory_only or not no_links:
+        raise HistoryError("Secure directory-relative traversal is unavailable")
+    directory_flags = os.O_RDONLY | directory_only | no_links
+    directory = os.open(root.anchor, directory_flags)
+    try:
+        for part in (*root.parts[1:], *relative.parts[:-1]):
+            child = os.open(part, directory_flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        return os.open(relative.name, flags, dir_fd=directory)
+    finally:
+        os.close(directory)
+
+
+def _windows_handle_in_checkout(descriptor: int, root: Path) -> bool:
+    if os.name != "nt":
+        return True  # POSIX confinement comes from the directory-relative open.
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    get_path = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+    get_path.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    get_path.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32_768)
+    length = get_path(msvcrt.get_osfhandle(descriptor), buffer, len(buffer), 0)
+    if not length or length >= len(buffer):
+        return False
+    path = Path(buffer.value.removeprefix("\\\\?\\"))
+    return path.is_relative_to(root) and all(
+        part.casefold() != ".git" for part in path.relative_to(root).parts
+    )
+
+
 def local_source(root: Path, name: str, limit: int) -> bytes:
+    relative = source_path(name)
+    root = root.absolute()
     path = root
-    for part in source_path(name).parts:
+    for part in relative.parts:
         path /= part
         info = path.lstat()
         if stat.S_ISLNK(info.st_mode) or path.is_junction():
@@ -46,9 +87,13 @@ def local_source(root: Path, name: str, limit: int) -> bytes:
         raise HistoryError("Source entry is not regular or exceeds the byte budget")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)
-    with os.fdopen(os.open(path, flags), "rb") as stream:
+    with os.fdopen(_open_local(root, relative, flags), "rb") as stream:
         before = os.fstat(stream.fileno())
-        if not os.path.samestat(info, before) or not stat.S_ISREG(before.st_mode):
+        if (
+            not os.path.samestat(info, before)
+            or not stat.S_ISREG(before.st_mode)
+            or not _windows_handle_in_checkout(stream.fileno(), root)
+        ):
             raise HistoryError("Source entry changed during capture")
         data = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
