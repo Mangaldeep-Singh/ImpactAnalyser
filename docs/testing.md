@@ -16,15 +16,15 @@ pytest discovers tests under tests/ with src on its path. mypy is a development 
 |---|---|---|
 | Unit, parser and adapter contract | Python definitions, ID folding, certainty and working-tree inventory tests | Test positive, malformed and unsupported inputs per extraction rule; assert evidence locations, canonical IDs and certainty. |
 | Resolution and graph | Exact and ambiguous references, downstream traversal | Test case-sensitive collisions, cycles, parallel edges and traversal direction using independently specified expected consumers. |
-| Integration, CLI and end-to-end | Working-tree Typer tests exercise temporary checkout → report, failures and exit codes | Add installed-entry-point and multi-adapter change-to-impact scenarios. API contract tests follow service implementation. |
-| Git history | Design only | Build disposable repositories for the [Stage 8 contract](git-history-engine.md). Compare indexed and cold results using the cases below. |
+| Integration, CLI and end-to-end | Seven disposable repositories exercise CLI, SQLite, FastAPI, Streamlit, synthesis, migration, sign-off and CI/SARIF | Keep finding, revision and gate counts identical across surfaces. Exercise the installed wheel separately. |
+| Git history | Disposable revision fixtures and a measured cold/warm benchmark | Recheck the [Stage 8 contract](git-history-engine.md), including lifecycle events, report expiry and partial coverage. |
 | Regression and property checks | Deterministic inventory comparison | Retain a minimized synthetic fixture per defect. Permute inputs and assert invariant output, using parametrization before adding dependencies. |
 | Security | Read-error simulations and conditional link-loop test | Exercise links, junctions, bounded reads and inert source; verify no repository writes, secret leakage or unintended execution. |
 | Performance | No recorded benchmark baseline | Fix workload, interpreter and graph shape; report elapsed-time spread, peak memory and output equivalence. |
 
 Use synthetic repositories and supplied schema/API artifacts. Keep credentials and production data out of fixtures. CI configuration is pending. Use the [strategy template](templates/testing-strategy-template.md) for stage-specific gates.
 
-### Stage 8 acceptance fixtures (planned)
+### Stage 8 acceptance fixtures
 
 | Fixture | Expected observation |
 |---|---|
