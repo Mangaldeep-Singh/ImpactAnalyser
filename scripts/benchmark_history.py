@@ -2,13 +2,13 @@
 
 import argparse
 import json
-import os
 import platform
-import subprocess
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter
+
+from fixture_git import git
 
 from impactanalyser.history.comparison import compare_repository
 from impactanalyser.history.git_reader import GitReader
@@ -16,18 +16,6 @@ from impactanalyser.history.index import HistoryIndex
 from impactanalyser.history.source_query import query_symbol
 
 SYMBOL = "pg://public/accounts_view/view"
-
-
-def git(repo: Path, *args: str) -> None:
-    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-    subprocess.run(
-        ["git", "-C", str(repo), "-c", "user.name=Fixture",
-         "-c", "user.email=fixture@example.invalid", "-c", f"core.hooksPath={os.devnull}", *args],
-        check=True, capture_output=True,
-        env={**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-             "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+00:00",
-             "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+00:00"},
-    )
 
 
 def build_repository(repo: Path, commits: int, files: int) -> None:

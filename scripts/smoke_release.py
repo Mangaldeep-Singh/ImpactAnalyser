@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from benchmark_history import git
+from fixture_git import git
 
 ROOT = Path(__file__).resolve().parents[1]
 

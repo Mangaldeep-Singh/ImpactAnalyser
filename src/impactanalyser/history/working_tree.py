@@ -2,6 +2,7 @@
 
 import os
 import stat
+import sys
 from collections.abc import Collection
 from hashlib import sha1, sha256
 from pathlib import Path, PurePosixPath
@@ -55,7 +56,7 @@ def _open_local(root: Path, relative: PurePosixPath, flags: int) -> int:
 
 
 def _windows_handle_in_checkout(descriptor: int, root: Path) -> bool:
-    if os.name != "nt":
+    if sys.platform != "win32":
         return True  # POSIX confinement comes from the directory-relative open.
     import ctypes
     import msvcrt

@@ -7,7 +7,7 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from benchmark_history import git
+from fixture_git import git
 
 from impactanalyser.core.graph import DependencyGraph
 from impactanalyser.core.models import Certainty, DependencyEdge, DependencyNode, EvidenceRecord
