@@ -69,7 +69,15 @@ def _native_alter(text: str, dialect: str) -> exp.Alter | None:
     if verb == "CHANGE" and column.this != old.this:
         actions.append(exp.RenameColumn(this=old, to=exp.Column(this=column.this.copy())))
     else:
-        actions.append(exp.AlterColumn(this=old, dtype=column.args.get("kind")))
+        action = exp.AlterColumn(this=old, dtype=column.args.get("kind"))
+        nullability = [
+            constraint.kind.args.get("allow_null", False)
+            for constraint in column.constraints
+            if isinstance(constraint.kind, exp.NotNullColumnConstraint)
+        ]
+        if nullability:
+            action.set("allow_null", nullability[0])
+        actions.append(action)
     for action in actions:
         action.meta["line"] = 1 + text[: matched.start("column")].count("\n")
         action.this.meta["line"] = action.meta["line"]

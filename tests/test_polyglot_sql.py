@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 from conftest import git
+from sqlglot import exp
 
+from impactanalyser.core.sql_source import sql_statements
 from impactanalyser.history.comparison import compare_repository
 from impactanalyser.history.git_reader import GitReader
 from impactanalyser.history.impact import compare_sources
@@ -31,6 +33,8 @@ def _snapshot(sources: dict[str, str]) -> SourceSnapshot:
     [
         ("CREATE TABLE `warehouse`.`Sample` (`id` INT AUTO_INCREMENT)", "mysql"),
         ("CREATE TABLE [dbo].[Sample] ([id] int IDENTITY(1,1))", "tsql"),
+        ("SELECT [Status] FROM dbo.Invoice;", "tsql"),
+        ("SELECT status FROM server.db.dbo.Invoice;", "tsql"),
         ("CREATE TABLE db.t (payload JSONB)", "postgresql"),
         ("CREATE TABLE db.t (id NUMBER)", "oracle_plsql"),
     ],
@@ -183,6 +187,24 @@ def test_flyway_infers_mysql_from_sibling_and_materializes_modify():
     nodes = {node.id: node for node in snapshot.linked.nodes}
     assert "BIGINT" in nodes["mysql://billing/Items/column/Cost"].metadata["migration_alteration"]
     assert nodes["mysql://billing/Items/column/Note"].source_file == "flyway/V3__add.sql"
+
+
+@pytest.mark.parametrize(
+    ("dialect", "verb"), [("mysql", "MODIFY COLUMN"), ("tsql", "ALTER COLUMN")]
+)
+def test_native_nullability_change_is_preserved_and_impacts_existing_readers(dialect, verb):
+    ddl = f"ALTER TABLE billing.items {verb} code VARCHAR(10) NOT NULL;"
+    alter = next(sql_statements(ddl, dialect))[2]
+    assert isinstance(alter, exp.Alter)
+    assert alter.args["actions"][0].args["allow_null"] is False
+    base = {
+        f"flyway/{dialect}/V1__schema.sql": "CREATE TABLE billing.items (code VARCHAR(10));",
+        f"{dialect}/reader.sql": "SELECT code FROM billing.items;",
+    }
+    findings, _ = compare_sources(
+        _snapshot(base), _snapshot({**base, f"flyway/{dialect}/V2__require_code.sql": ddl}),
+    )
+    assert any(f["target_id"] == f"{dialect}://billing/items/column/code" for f in findings)
 
 
 def test_tsql_liquibase_formatted_sql_handles_go_and_multi_column_drop():

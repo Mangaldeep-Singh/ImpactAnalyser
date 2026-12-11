@@ -296,7 +296,10 @@ def _embedded(ref: SymbolReference, index: _Index) -> tuple[list[SymbolReference
     evidence = ref.evidence[0]
     lines = ref.symbol.split("\n")
     for symbol, kind, namespace, qualifier, location, access in observations:
-        certainty = Certainty.CONFIRMED if namespace is not None else ref.certainty
+        certainty = (
+            Certainty.INFERRED if ref.metadata.get("heuristic_sql_receiver")
+            else Certainty.CONFIRMED if namespace is not None else ref.certainty
+        )
         offset = line_at(location, statement_line) - 1
         # The adapter only supplies a line map for physically contiguous literal text.
         exact = ref.qualifier == "literal_lines" and 0 <= offset < len(lines)
@@ -429,6 +432,19 @@ def _ecma_candidates(index: _Index, ref: SymbolReference, kind: str) -> list[Dep
             candidates = [
                 item for ext in extensions for item in index.files.get(path + "/index" + ext, [])
             ]
+        if exported_receiver := ref.metadata.get("exported_receiver"):
+            classes = [
+                item for item in candidates
+                if item.node_type == "class"
+                and exported_receiver in item.metadata.get("exports", ())
+            ]
+            return [
+                item for owner in classes for item in candidates
+                if item.source_file == owner.source_file
+                and item.metadata.get("ecma_callable")
+                and item.metadata.get("qualified_name")
+                == f"{owner.metadata['qualified_name']}.{ref.symbol}"
+            ]
         return [
             item for item in candidates
             if (
@@ -492,10 +508,7 @@ def _candidates(
             return matches
         ranked = [
             (rank, node) for node in matches
-            if (rank := java_call_rank(
-                PositionalSignature.model_validate(node.metadata["positional_signature"]),
-                ref.metadata.get("call_shape", {}),
-            )) is not None
+            if (rank := _java_rank(node, ref)) is not None
         ]
         if not ranked:
             return matches
@@ -657,6 +670,13 @@ def _orm_refs(index: _Index, ref: SymbolReference) -> list[SymbolReference]:
     ]
 
 
+def _java_rank(node: DependencyNode, ref: SymbolReference) -> int | None:
+    return java_call_rank(
+        PositionalSignature.model_validate(node.metadata["positional_signature"]),
+        ref.metadata.get("call_shape", {}),
+    )
+
+
 def _resolve(
     index: _Index,
     ref: SymbolReference,
@@ -696,8 +716,15 @@ def _resolve(
         )
         return
     certainty = ref.certainty
-    if kind == "java_callable" and candidates[0].metadata.get("java_virtual_dispatch"):
-        certainty = Certainty.INFERRED
+    if kind == "java_callable":
+        rank = _java_rank(candidates[0], ref)
+        if rank is None:
+            diagnostics.append(LinkDiagnostic("incompatible_call", ref, (candidates[0].id,)))
+            return
+        if certainty == Certainty.CONFIRMED and (
+            rank % 4 == 3 or candidates[0].metadata.get("java_virtual_dispatch")
+        ):
+            certainty = Certainty.INFERRED
     edges.append(
         DependencyEdge(
             source_id=ref.source_id,

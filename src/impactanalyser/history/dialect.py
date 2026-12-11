@@ -21,6 +21,17 @@ _TSQL = re.compile(
     r"|^[ \t]*GO(?:[ \t]+\d+)?[ \t]*(?:--.*)?$",
     re.I | re.M,
 )
+_TSQL_IDENTIFIER = r"(?:[A-Za-z_][\w$]*|\[(?:[^\]\n]|\]\])+\])"
+_TSQL_QUALIFIED = re.compile(
+    rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+"
+    rf"{_TSQL_IDENTIFIER}(?:\s*\.\s*{_TSQL_IDENTIFIER}){{3}}(?![\w$])",
+    re.I,
+)
+_TSQL_BRACKET = re.compile(
+    r"(?:\b(?:SELECT|AS|FROM|JOIN|INTO|UPDATE|TABLE)\s+|[.,]\s*)"
+    r"\[[A-Za-z_][^\]\n]*\]",
+    re.I,
+)
 _LABELS = {
     "postgresql": "postgres",
     "postgres": "postgres",
@@ -46,7 +57,7 @@ def _sql_markers(source: str) -> set[str]:
     backtick_name = re.search(r"\b(?:FROM|JOIN|INTO|TABLE|UPDATE)\s+\x60", masked, re.I)
     if _MYSQL.search(masked) or backtick_name:
         markers.add("mysql")
-    if _TSQL.search(masked) or re.search(r"\[[^\]\n]+\]\s*\.\s*\[", masked):
+    if _TSQL.search(masked) or _TSQL_BRACKET.search(masked) or _TSQL_QUALIFIED.search(masked):
         markers.add("tsql")
     if not markers and re.search(r"\bNVARCHAR\s*\(", masked, re.I):
         markers.add("tsql")

@@ -176,3 +176,51 @@ components:
         "ecma.dynamic_property",
         "ecma.prisma_mapping",
     }
+
+
+def test_ecmascript_imported_receiver_keeps_class_identity():
+    linked = link_adapters([
+        analyze_ecmascript(
+            "export class Risk { assess(id: string) {} }", "risk.ts",
+        ),
+        analyze_ecmascript(
+            "import { Risk as Service } from './risk'; const service = new Service();"
+            "function run() { service.assess('a'); }", "consumer.ts",
+        ),
+    ])
+    assert any(
+        edge.source_id == "ts://consumer:run"
+        and edge.target_id == "ts://risk:Risk.assess"
+        and edge.certainty.value == "inferred"
+        for edge in linked.edges
+    )
+
+
+@pytest.mark.parametrize(("bindings", "receiver", "scheme"), [
+    ('import { Pool } from "pg"; const pool = new Pool();', "pool", "pg"),
+    ('import { createConnection } from "mysql2"; const conn = createConnection({});',
+     "conn", "mysql"),
+    ("class Local { query(sql: string) {} } const pool = new Local();", "pool", None),
+])
+def test_ecmascript_sql_uses_receiver_provenance(bindings, receiver, scheme):
+    from impactanalyser.scanners.sql.postgres import analyze_relational
+
+    sql = "CREATE TABLE billing.items (code VARCHAR(20))"
+    linked = link_adapters([
+        analyze_ecmascript(
+            f'{bindings} function work() {{ return {receiver}'
+            '.query("SELECT code FROM billing.items"); }',
+            "query.ts",
+        ),
+        analyze_relational(sql, "pg/schema.sql", "postgres"),
+        analyze_relational(sql, "mysql/schema.sql", "mysql"),
+    ])
+    accesses = {
+        (edge.target_id, edge.certainty.value)
+        for edge in linked.edges if edge.source_id == "ts://query:work"
+        and edge.relationship == "references"
+    }
+    assert accesses == (
+        {(f"{scheme}://billing/items/{target}", "confirmed") for target in ("table", "column/code")}
+        if scheme else set()
+    )

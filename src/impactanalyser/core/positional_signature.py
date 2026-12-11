@@ -55,6 +55,7 @@ _BOXED = dict(
         strict=True,
     )
 )
+_JAVA_FINAL_TYPES = {"java.lang.String", *(f"java.lang.{name}" for name in _BOXED.values())}
 
 
 def _java_conversion(argument: str | None, parameter: str | None) -> int | None:
@@ -71,14 +72,13 @@ def _java_conversion(argument: str | None, parameter: str | None) -> int | None:
             return 2
         if argument not in {"boolean", "char"} and parameter == "java.lang.Number":
             return 2
-        return None if parameter in {f"java.lang.{name}" for name in _BOXED.values()} else 3
+        return None if parameter in _JAVA_FINAL_TYPES else 3
     if parameter in _WIDENS:
         boxed = next((key for key, name in _BOXED.items() if argument == f"java.lang.{name}"), "")
         return 2 if boxed and (boxed == parameter or parameter in _WIDENS[boxed]) else None
     if parameter == "java.lang.Object":
         return 1
-    final_types = {"java.lang.String", *(f"java.lang.{name}" for name in _BOXED.values())}
-    if {argument, parameter} <= final_types:
+    if {argument, parameter} <= _JAVA_FINAL_TYPES:
         return None
     return 3  # Inheritance and generic bounds need a compiler or classpath.
 

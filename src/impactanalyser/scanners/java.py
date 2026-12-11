@@ -279,7 +279,7 @@ class _Java:
     def sql(self, owner: str, query: Node | None, at: Node, constants: dict[str, str]) -> None:
         sql = _literal(query)
         if sql is None and query is not None and query.type in {"identifier", "field_access"}:
-            sql = constants.get(_text(query).removeprefix("this."))
+            sql = constants.get(_text(query))
         if sql is None:
             self.out.unknown(_line(at), "java.dynamic_sql", "Java SQL text is not static")
             return
@@ -389,6 +389,7 @@ class _Java:
             certainty=certainty,
             metadata={
                 "java_dispatch": True,
+                "java_call_offset": node.start_byte,
                 "call_shape": {
                     "positional_count": len(args),
                     "argument_types": argument_types,
@@ -407,7 +408,12 @@ class _Java:
     ) -> None:
         bindings = {**fields, **{p.name: p.type or "" for p in parameters}}
         bindings.update({f"this.{name}": value for name, value in fields.items()})
-        stack = [(body, bindings, dict(constants))] if body else []
+        parameter_names = {parameter.name for parameter in parameters}
+        visible_constants = {
+            **{name: value for name, value in constants.items() if name not in parameter_names},
+            **{f"this.{name}": value for name, value in constants.items()},
+        }
+        stack = [(body, bindings, visible_constants)] if body else []
         while stack:
             child, bindings, local_constants = stack.pop()
             if child.type in _TYPES or child.type == "class_body":
@@ -430,6 +436,15 @@ class _Java:
                 bindings.update(declared)
                 for name in declared:
                     local_constants.pop(name, None)
+                modifiers = next(
+                    (sub for sub in child.named_children if sub.type == "modifiers"), None
+                )
+                if "final" in _text(modifiers).split():
+                    for variable in child.named_children:
+                        if variable.type == "variable_declarator":
+                            value = _literal(_field(variable, "value"))
+                            if value is not None:
+                                local_constants[_text(_field(variable, "name"))] = value
             if child.type == "method_invocation":
                 self._call(child, owner, enclosing, bindings, local_constants)
             if child.type == "method_reference":

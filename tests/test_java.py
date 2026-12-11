@@ -171,3 +171,48 @@ class RiskController {
         ("java.jpql", 11),
         ("java.dynamic_sql", 23),
     }
+
+
+def test_java_live_dispatch_requires_compatible_call_and_caps_uncertain_conversion():
+    result = link_adapters([analyze_java(
+        'class R { void exact(int x) {} void maybe(CharSequence x) {} '
+        'void use() { exact("a"); maybe("a"); } }', "R.java",
+    )])
+    assert [(edge.target_id, edge.certainty.value) for edge in result.edges
+            if edge.relationship == "calls"] == [("java://R#maybe", "inferred")]
+    assert any(d.reason == "incompatible_call" and d.candidates == ("java://R#exact",)
+               for d in result.diagnostics)
+
+
+@pytest.mark.parametrize(("head_type", "breaks"), [("long", False), ("boolean", True)])
+def test_java_compare_prefers_viable_head_over_removed_overload(repository, head_type, breaks):
+    repo, _, _ = repository
+    path = repo / "R.java"
+    code = 'class R { void f(TYPE x) {} void f(String s) {} void g() { f(1); } }'
+    for parameter in ("int", head_type):
+        path.write_text(code.replace("TYPE", parameter), encoding="utf-8")
+        git(repo, "add", "R.java")
+        git(repo, "commit", "-m", f"Overload {parameter}")
+    run = CliRunner().invoke(
+        app, ["history", "compare", "HEAD", "--base", "HEAD^", "--repo", str(repo),
+              "--format", "json"],
+    )
+    assert run.exit_code == 0, run.output
+    findings = json.loads(run.output)["findings"]
+    assert [(finding["finding_kind"], finding["certainty"]) for finding in findings] == (
+        [("call_graph", "confirmed")] if breaks else []
+    )
+
+
+def test_java_final_local_sql_literals_respect_shadowing():
+    java = analyze_java(
+        'import java.sql.Statement; class R { final String sql = "SELECT a FROM billing.t";'
+        ' void use(Statement s, String sql) { s.executeQuery(sql);'
+        ' { final String sql2 = "SELECT b FROM billing.t"; s.executeQuery(sql2); }'
+        ' s.executeQuery(this.sql); } }', "R.java",
+    )
+    statements = [ref.symbol for ref in java.references if ref.expected_types == ["sql_statement"]]
+    assert sorted(statements) == [
+        "SELECT a FROM billing.t", "SELECT b FROM billing.t",
+    ]
+    assert [b.evidence[0].rule_id for b in java.boundaries] == ["java.dynamic_sql"]

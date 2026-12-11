@@ -458,6 +458,7 @@ class _Scanner:
         args: list[Node],
         *,
         certainty: Certainty = Certainty.CONFIRMED,
+        exported_receiver: str | None = None,
     ) -> None:
         shape = {
             "positional_count": len(args),
@@ -486,6 +487,8 @@ class _Scanner:
             ],
         }
         metadata: dict[str, object] = {"call_shape": shape}
+        if exported_receiver is not None:
+            metadata["exported_receiver"] = exported_receiver
         if isinstance(target, tuple):
             file, name = target
             metadata["module_path"] = self.path(file)
@@ -537,8 +540,16 @@ class _Scanner:
         imported = self.package(root, scope)
         known = {"pg", "pool", "knex", "connection", "database", "db", "client", "mysql"}
         is_prisma = method.startswith("$") and root == "prisma"
+        drivers = {"pg": "postgres", "knex": None, "mysql2": "mysql", "mssql": "tsql"}
+        value = _unwrap(scope.lookup(root, node.start_byte))
+        if value is not None and value.type in {"new_expression", "call_expression"}:
+            factory = _field(
+                value, "constructor" if value.type == "new_expression" else "function"
+            )
+            imported = self.package(_text(factory).partition(".")[0], scope)
         driver = imported[0] if imported else None
-        if not (is_prisma or root in known or driver in {"pg", "knex", "mysql2", "mssql"}):
+        recognized = driver in drivers or driver in {"@prisma/client", "prisma"}
+        if not recognized and (scope.registered(root) or not (is_prisma or root in known)):
             return False
         value = args[0]
         if value.type == "identifier":
@@ -548,9 +559,10 @@ class _Scanner:
             self.out.unknown(_line(node), "ecma.dynamic_sql", "SQL text is not a static string")
         else:
             metadata: dict[str, object] = {"write_context": True}
-            hints = {"pg": "postgres", "mysql2": "mysql", "mssql": "tsql"}
-            if imported and imported[0] in hints:
-                metadata["dialect"] = hints[imported[0]]
+            if driver and (dialect := drivers.get(driver)):
+                metadata["dialect"] = dialect
+            if not recognized:
+                metadata["heuristic_sql_receiver"] = True
             self.out.reference(
                 scope.owner,
                 sql,
@@ -670,17 +682,28 @@ class _Scanner:
                 qualified = self.out.nodes[target].metadata["qualified_name"]
                 self.module_call(scope, method, self.symbol(f"{qualified}.{method}"), node, args)
             elif value := scope.lookup(receiver, node.start_byte):
-                if value.type == "new_expression" and (
-                    constructor := scope.callable(_text(_field(value, "constructor")))
+                constructor = (
+                    _text(_field(value, "constructor")) if value.type == "new_expression" else ""
+                )
+                imported_class = self.package(constructor, scope) if constructor else None
+                if (
+                    imported_class
+                    and imported_class[0].startswith(".")
+                    and imported_class[1] != "*"
                 ):
-                    qualified = self.out.nodes[constructor].metadata["qualified_name"]
                     self.module_call(
-                        scope,
-                        method,
-                        self.symbol(f"{qualified}.{method}"),
-                        node,
-                        args,
+                        scope, method, (imported_class[0], method), node, args,
+                        certainty=Certainty.INFERRED, exported_receiver=imported_class[1],
+                    )
+                elif constructor and (target := scope.callable(constructor)):
+                    qualified = self.out.nodes[target].metadata["qualified_name"]
+                    self.module_call(
+                        scope, method, self.symbol(f"{qualified}.{method}"), node, args,
                         certainty=Certainty.INFERRED,
+                    )
+                else:
+                    self.out.unknown(
+                        _line(node), "ecma.dynamic_call", "Receiver type is unresolved"
                     )
 
     def analyze(self) -> AdapterResult:

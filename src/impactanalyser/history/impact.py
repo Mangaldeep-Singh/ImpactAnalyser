@@ -313,7 +313,15 @@ def compare_sources(
         for n in replay.nodes
     }
     head_edges: dict[tuple[str, str, str], list[DependencyEdge]] = defaultdict(list)
+    real_java_calls = {
+        (edge.evidence[0].file, edge.metadata["java_call_offset"]): edge.target_id
+        for edge in head.linked.edges if "java_call_offset" in edge.metadata
+    }
     for edge in replay.edges:
+        if "java_call_offset" in edge.metadata:
+            site = edge.evidence[0].file, edge.metadata["java_call_offset"]
+            if site in real_java_calls and real_java_calls[site] != edge.target_id:
+                continue  # Replaying removed overloads cannot displace a viable HEAD target.
         source_id, target_id = head_ids[edge.source_id], head_ids[edge.target_id]
         if (
             source_id
@@ -399,6 +407,26 @@ def compare_sources(
             edge = observation.model_copy(update={"source_id": source_id, "target_id": target_id})
             signature_graph.add_edge(edge)
             witnesses[edge.model_dump_json()] = None, observation
+    # Incompatible calls are revision witnesses only, never live call graph edges.
+    for diagnostic in head.linked.diagnostics:
+        if diagnostic.reason != "incompatible_call":
+            continue
+        ref = diagnostic.reference
+        caller_id = head_ids.get(ref.source_id)
+        callee_id = head_ids.get(diagnostic.candidates[0])
+        if caller_id is None or callee_id is None or callee_id not in signature_changes:
+            continue
+        edge = DependencyEdge(
+            source_id=caller_id,
+            target_id=callee_id,
+            relationship="calls",
+            certainty=ref.certainty,
+            confidence=ref.confidence,
+            evidence=ref.evidence,
+            metadata=ref.metadata,
+        )
+        signature_graph.add_edge(edge)
+        witnesses[edge.model_dump_json()] = None, edge
     findings: list[dict[str, object]] = []
     blast_nodes: set[str] = set()
     blast_edges: set[str] = set()
