@@ -24,6 +24,7 @@ from impactanalyser.history.models import SourceFindingEvidence
 from impactanalyser.history.search import SearchMode, SearchReport
 from impactanalyser.languages.registry import REGISTRY, RepositoryProfile
 from impactanalyser.migration.planning import verify_migration
+from impactanalyser.ui.ref_selectors import discover_refs, reset_ref_keys, select_ref
 from impactanalyser.ui.view_model import ImpactRow, blast_chart, filter_impacts, impacts, summary
 
 _FINDING_LABELS = {
@@ -62,20 +63,34 @@ def _clear_caller_search() -> None:
 
 
 def _caller_lookup(service: ReportService) -> None:
-    selection = st.sidebar.selectbox(
-        "Search mode", ["Exact callable", *_SOURCE_SEARCH_MODES], on_change=_clear_caller_search,
-    )
+    with st.sidebar:
+        selection = st.selectbox(
+            "Search mode", ["Exact callable", *_SOURCE_SEARCH_MODES],
+            on_change=_clear_caller_search,
+        )
+        repo = st.text_input("Local repository path", value=".", max_chars=4096, key="caller_repo")
+        refs, refreshed = discover_refs(
+            service, repo, key="caller_refs", refresh_label="Refresh branches",
+            reset=lambda: reset_ref_keys("caller_ref"),
+        )
+        if refreshed or refs is None:
+            _clear_caller_search()
+        if refs is None:
+            return
+        ref = select_ref(
+            refs, "Branch or ref", key="caller_ref", custom_label="Caller custom ref or commit SHA",
+            on_change=_clear_caller_search,
+        )
     mode = _SOURCE_SEARCH_MODES.get(selection or "")
     with st.sidebar.form("caller_lookup"):
-        repo = st.text_input("Local repository path", value=".", max_chars=4096)
-        ref = st.text_input("Branch or ref", value="HEAD", max_chars=512)
         query = st.text_input(
             "Search query" if mode else "Callable name or canonical ID", max_chars=512,
         )
         submitted = st.form_submit_button(
             "Search committed source" if mode else "Look up callers", type="primary",
+            disabled=ref is None,
         )
-    if submitted:
+    if submitted and ref is not None:
         _clear_caller_search()
         try:
             with st.spinner("Reading the committed revision…"):
@@ -164,11 +179,10 @@ def _render_callers(report: CallerReport | None) -> None:
 
 
 def _profile_languages(
-    service: ReportService, repo: str, base: str, head: str,
+    service: ReportService, repo: str, base: str, head: str, *, refresh: bool,
 ) -> list[str] | None:
     inputs = repo, base, head
     previous = st.session_state.get("profile_inputs")
-    refresh = st.button("Refresh languages")
     if inputs != previous or refresh:
         if previous is not None and inputs != previous:
             st.session_state.pop("active_report", None)
@@ -215,28 +229,57 @@ def _profile_languages(
     return list(selected) if set(selected) != labels.keys() else None
 
 
+def _clear_comparison() -> None:
+    st.session_state.pop("active_report", None)
+
+
+def _clear_language_profile() -> None:
+    for key in ("language_profile", "profile_inputs", "profile_error", "profile_selection"):
+        st.session_state.pop(key, None)
+
+
 def _comparison(service: ReportService) -> None:
     st.subheader("Compare revisions")
-    repo = st.text_input("Local repository path", value=".", max_chars=4096)
-    base = st.text_input("Base branch or ref", value="main", max_chars=512)
+    repo = st.text_input("Local repository path", value=".", max_chars=4096, key="comparison_repo")
+    refs, refreshed = discover_refs(
+        service, repo, key="comparison_refs", refresh_label="Refresh branches and languages",
+        reset=lambda: reset_ref_keys("base_ref", "target_ref"),
+    )
+    if refreshed or refs is None:
+        _clear_comparison()
+    if refs is None:
+        _clear_language_profile()
+        return
+    base = select_ref(
+        refs, "Base branch or ref", key="base_ref", suggested_base=True,
+        custom_label="Base custom ref or commit SHA", on_change=_clear_comparison,
+    )
     preview = st.toggle(
         "Preview uncommitted local changes (working tree)",
         key="working_tree",
         on_change=st.session_state.pop,
         args=("active_report", None),
     )
-    head = st.text_input("Target branch or ref", value="HEAD", max_chars=512, disabled=preview)
-    if preview:
-        languages = None
-        st.caption("The preview analyzes all supported source families present on disk.")
+    head = select_ref(
+        refs, "Target branch or ref", key="target_ref", disabled=preview,
+        custom_label="Target custom ref or commit SHA", on_change=_clear_comparison,
+    )
+    languages = None
+    if not preview and base is not None and head is not None:
+        languages = _profile_languages(service, repo, base, head, refresh=refreshed)
     else:
-        languages = _profile_languages(service, repo, base, head)
+        _clear_language_profile()
+    if preview:
+        st.caption("The preview analyzes all supported source families present on disk.")
     with st.form("compare"):
         synthesis = st.checkbox("Offline AI synthesis", value=True)
         plan = st.checkbox("Migration planning", value=True)
         verify = st.checkbox("Structural verification", value=True)
-        submitted = st.form_submit_button("Run comparison", type="primary")
-    if submitted:
+        submitted = st.form_submit_button(
+            "Run comparison", type="primary",
+            disabled=base is None or (not preview and head is None),
+        )
+    if submitted and base is not None:
         st.session_state.pop("active_report", None)
         try:
             with st.spinner("Analyzing working tree…" if preview else "Comparing revisions…"):
