@@ -16,7 +16,7 @@ from impactanalyser.export.cli import export_report
 from impactanalyser.gates_cli import app as gates_app
 from impactanalyser.history.callers import lookup_callers
 from impactanalyser.history.cli import app as history_app
-from impactanalyser.history.git_reader import HistoryError
+from impactanalyser.history.git_reader import HistoryError, list_refs
 from impactanalyser.inventory import scan_repository
 from impactanalyser.languages.registry import profile_repository
 from impactanalyser.migration.cli import agents_app, migration_app
@@ -36,6 +36,30 @@ class OutputFormat(StrEnum):
     json = "json"
     text = "text"
 
+
+@app.command()
+def refs(repo: Path, format: OutputFormat = OutputFormat.text) -> None:
+    """List branches and tags from a local Git checkout."""
+    try:
+        report = list_refs(repo)
+    except (HistoryError, OSError, UnicodeError, RuntimeError) as exc:
+        typer.echo("Cannot list refs for the requested Git checkout.", err=True)
+        raise typer.Exit(1) from exc
+    if format == OutputFormat.json:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+    typer.echo(f"Current branch: {report.current_branch or '(detached)'}")
+    typer.echo(f"HEAD: {report.head_sha or '(no commit)'}")
+    typer.echo(f"Suggested base: {report.default_base}")
+    for label, names, truncated in (
+        ("Local branches", report.local_branches, report.local_branches_truncated),
+        ("Remote-tracking refs", report.remote_branches, report.remote_branches_truncated),
+        ("Tags", report.tags, report.tags_truncated),
+    ):
+        suffix = " (truncated)" if truncated else ""
+        typer.echo(f"{label}{suffix}:")
+        for name in names:
+            typer.echo(f"  {name}")
 
 @app.command()
 def profile(

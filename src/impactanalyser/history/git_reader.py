@@ -7,11 +7,12 @@ from pathlib import Path
 from threading import Thread
 from typing import BinaryIO
 
-from impactanalyser.history.models import BlameLine, Comparison, FileDelta, Revision
+from impactanalyser.history.models import BlameLine, Comparison, FileDelta, RepositoryRefs, Revision
 
 _OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
-_SELECTOR = re.compile(r"[A-Za-z0-9_./~^@{}+\-]{1,512}")
+_SELECTOR = re.compile(r"[^\s\x00-\x1f\x7f:\\]{1,512}")
 _MAX_OUTPUT = 16 * 1024 * 1024
+_REF_LIMIT = 200
 _GIT_NAME = "git.exe" if os.name == "nt" else "git"
 
 
@@ -148,6 +149,51 @@ class GitReader:
             )
             .decode()
             .splitlines()
+        )
+
+    def _ref_category(self, namespace: str) -> list[str]:
+        output = self._git(
+            "for-each-ref", f"--count={_REF_LIMIT + 1}", "--sort=refname",
+            "--format=%(refname)", namespace,
+        )
+        return [_decode_utf8_path(ref).removeprefix(namespace) for ref in output.splitlines()]
+
+    def list_refs(self) -> RepositoryRefs:
+        """List local ref names without contacting remotes or refreshing the index."""
+        symbolic = self._git("symbolic-ref", "--quiet", "HEAD", accepted=(0, 1)).strip()
+        current = _decode_utf8_path(symbolic).removeprefix("refs/heads/") or None
+        head = self._git("rev-parse", "--verify", "--quiet", "HEAD^{commit}", accepted=(0, 1))
+        head_sha = head.strip().decode("ascii") or None
+        if head_sha is not None and not _OID.fullmatch(head_sha):
+            raise HistoryError("Invalid HEAD object ID")
+
+        local = self._ref_category("refs/heads/")
+        remote = self._ref_category("refs/remotes/")
+        tags = self._ref_category("refs/tags/")
+        local_truncated = len(local) > _REF_LIMIT
+        priority: list[str] = []
+        for branch in dict.fromkeys(("main", "master", current)):
+            if branch is not None and (
+                branch in local
+                or (
+                    local_truncated and self._git(
+                        "rev-parse", "--verify", "--quiet", "--end-of-options",
+                        f"refs/heads/{branch}", accepted=(0, 1),
+                    )
+                )
+            ):
+                priority.append(branch)
+        ordered = [*priority, *(name for name in local if name not in priority)]
+        return RepositoryRefs(
+            current_branch=current,
+            head_sha=head_sha,
+            default_base=next(iter(priority), current or "HEAD"),
+            local_branches=tuple(ordered[:_REF_LIMIT]),
+            remote_branches=tuple(remote[:_REF_LIMIT]),
+            tags=tuple(tags[:_REF_LIMIT]),
+            local_branches_truncated=local_truncated,
+            remote_branches_truncated=len(remote) > _REF_LIMIT,
+            tags_truncated=len(tags) > _REF_LIMIT,
         )
 
     def tree_files(self, sha: str, *, path: str | None = None) -> list[tuple[str, str, str, int]]:
@@ -343,6 +389,13 @@ class GitReader:
             elif field.startswith(b"filename "):
                 origin_path = _decode_path(field[9:])
         return result
+
+
+def list_refs(repo_path: Path) -> RepositoryRefs:
+    reader = GitReader(repo_path)
+    if reader.root.resolve() != repo_path.resolve():
+        raise HistoryError("Select the root of a Git checkout")
+    return reader.list_refs()
 
 
 def _decode_path(raw: bytes) -> str:

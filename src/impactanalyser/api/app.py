@@ -14,6 +14,7 @@ from impactanalyser.api.service import (
     GroupedGates,
     InvalidComparison,
     ProfileRequest,
+    RefsRequest,
     ReportDetail,
     ReportService,
     ReportSummary,
@@ -25,7 +26,7 @@ from impactanalyser.export.evidence import EvidenceDiff
 from impactanalyser.export.executive import ExecutiveFormat
 from impactanalyser.governance import SignoffLedger, SignoffRequest
 from impactanalyser.history.callers import CallerReport
-from impactanalyser.history.models import BlastRadius, HistoryRecord
+from impactanalyser.history.models import BlastRadius, HistoryRecord, RepositoryRefs
 from impactanalyser.history.search import SearchReport
 from impactanalyser.languages.registry import RepositoryProfile
 
@@ -74,6 +75,10 @@ def create_app(service: ReportService | None = None) -> FastAPI:
     @app.post("/api/v1/repos/profile", response_model=RepositoryProfile)
     def profile(request: ProfileRequest) -> RepositoryProfile:
         return reports.profile(request)
+
+    @app.post("/api/v1/repos/refs", response_model=RepositoryRefs)
+    def refs(request: RefsRequest) -> RepositoryRefs:
+        return reports.refs(request)
 
     @app.post("/v1/callers", response_model=CallerReport)
     def callers(request: CallersRequest) -> CallerReport:

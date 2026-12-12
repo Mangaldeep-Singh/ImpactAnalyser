@@ -33,7 +33,7 @@ from impactanalyser.history.callers import CallerReport, read_callers
 from impactanalyser.history.comparison import compare_repository, persist_comparison
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.index import ReportArchive, StoredComparison, repository_id
-from impactanalyser.history.models import CompareReport, Diagnostic, HistoryRecord
+from impactanalyser.history.models import CompareReport, Diagnostic, HistoryRecord, RepositoryRefs
 from impactanalyser.history.search import SearchMode, SearchReport, search_source
 from impactanalyser.languages.registry import (
     RepositoryProfile,
@@ -88,6 +88,12 @@ class ProfileRequest(BaseModel):
 
     repo_path: str = Field(min_length=1, max_length=4096)
     ref: str = Field(default="HEAD", min_length=1, max_length=512)
+
+
+class RefsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    repo_path: str = Field(min_length=1, max_length=4096)
 
 
 class CallersRequest(BaseModel):
@@ -224,8 +230,15 @@ class ReportService:
             ):
                 raise InvalidComparison("Repository metadata is outside the allowed scope")
             return reader
-        except (HistoryError, OSError, RuntimeError) as exc:
+        except (HistoryError, OSError, RuntimeError, UnicodeError) as exc:
             raise InvalidComparison("Repository directory is missing or unavailable") from exc
+
+    def refs(self, request: RefsRequest) -> RepositoryRefs:
+        reader = self._reader(request.repo_path)
+        try:
+            return reader.list_refs()
+        except (HistoryError, OSError, UnicodeError) as exc:
+            raise InvalidComparison("Repository refs are unavailable") from exc
 
     def profile(self, request: ProfileRequest, *, base: str | None = None) -> RepositoryProfile:
         reader = self._reader(request.repo_path)

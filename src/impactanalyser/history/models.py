@@ -21,6 +21,18 @@ class HistoryRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class RepositoryRefs(HistoryRecord):
+    current_branch: str | None
+    head_sha: str | None
+    default_base: str
+    local_branches: tuple[str, ...]
+    remote_branches: tuple[str, ...]
+    tags: tuple[str, ...]
+    local_branches_truncated: bool
+    remote_branches_truncated: bool
+    tags_truncated: bool
+
+
 class Revision(HistoryRecord):
     evidence_kind: Literal["history"] = "history"
     sha: str
