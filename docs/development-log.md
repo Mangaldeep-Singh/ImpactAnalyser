@@ -386,3 +386,74 @@ Hosted GitHub Actions execution on Windows, Linux and macOS, native
 Windows symlink privileges, release deployment approval and the first
 maintenance cycle remain open. The [roadmap](roadmap.md) keeps the
 corresponding acceptance stages in progress.
+
+## 2026-12-11 — Hosted CI on the Wave 5 checkpoint
+
+Pushed the approved `main` commit `7e7f0e2` and monitored
+[GitHub Actions run 48840349992](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/48840349992).
+Both hosted Windows jobs passed Ruff, mypy and pytest with warnings treated
+as errors. Python 3.12 reported `328 passed, 1 skipped in 165.65s (0:02:45)`.
+Python 3.15 reported `328 passed, 1 skipped in 148.54s (0:02:28)`.
+The single hosted Windows skip on each job was for the unavailable sibling
+ClearLedger checkout. Both jobs passed the native directory symlink loop and
+the Windows junction tests. The archived logs are available for
+[Python 3.12](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/48840349992/artifacts/16553896827)
+and [Python 3.15](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/48840349992/artifacts/16553428945).
+On the local Windows checkout, the targeted
+recheck passed the junction and skipped the native symlink with WinError 1314
+(`test-logs/20261211T174902Z-39e21073.log`).
+
+Linux and macOS stopped at mypy before pytest on both Python 3.12 and
+3.15. The workflow concluded with failure.
+The inspected Linux 3.12 and macOS 3.15 artifacts report two
+`attr-defined` errors in `history/working_tree.py` for
+`ctypes.WinDLL` and `msvcrt.get_osfhandle`. A local Linux-target mypy
+run reproduced both diagnostics (`test-logs/20261211T175226Z-5e432fe3.log`).
+
+The [hosted clean-wheel job](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/48840349992/job/150178306520)
+stopped before the build. The smoke script imports
+a Git helper from the history benchmark, whose module-level imports require
+ImpactAnalyser to already be installed. The follow-up is to isolate the helper
+and rerun the matrix after narrowing the Windows-only typing branch. The
+roadmap keeps Stages 16–20 in progress. The captured artifact summaries
+are in `test-logs/20261211T175523Z-084c4a33.log`. No tag or deployment
+was created.
+
+## 2026-12-12 — CI portability and isolated wheel verification
+
+Commit `2722684` uses a platform guard that mypy understands for the
+Windows handle API, preserving the existing confinement check. It also
+moves the disposable Git fixture helper into a standard-library-only
+module so the clean-wheel builder can start without ImpactAnalyser.
+
+- Ruff returned `All checks passed!` for `src tests scripts`
+  (`test-logs/20261211T185545Z-07141756.log`).
+- Mypy with `--platform win32`, `--platform linux`, and `--platform darwin`
+  returned `Success: no issues found in 65 source files` on each target
+  (`test-logs/20261211T185545Z-20f5ad56.log`,
+  `test-logs/20261211T185643Z-67e663e3.log`,
+  `test-logs/20261211T185751Z-73d4bfc9.log`).
+- A fresh Windows builder containing only the build tools created a wheel
+  and sdist, installed the wheel separately, and passed the entry-point,
+  FastAPI, Streamlit and SARIF smoke checks. Both temporary environments
+  were removed (`test-logs/20261211T185610Z-3460315e.log`).
+- A sandboxed pytest run passed 325 tests. Its two shallow-clone failures
+  and junction skip were rechecked with normal Windows temporary paths.
+  All three passed (`test-logs/20261211T185545Z-221a92cc.log`,
+  `test-logs/20261211T190521Z-ab3c0d29.log`).
+
+Pushing `main` started
+[GitHub Actions run 48854533600](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/48854533600).
+The strict local rerun finished with `328 passed, 1 skipped in 404.41s (0:06:44)`.
+The native directory symlink test skipped locally with WinError 1314
+(`test-logs/20261211T190459Z-0c5e345e.log`). Both hosted Windows jobs had
+already passed the native symlink regression in the prior run.
+
+The first attempt for `2722684` passed Windows, Linux and clean-wheel
+smoke. GitHub cancelled the two macOS jobs after failing to allocate runner
+capacity. The retry passed macOS 3.12 and 3.15 and the run finished with
+all seven jobs successful. Stage 16–18 release acceptance is complete.
+Stage 19 awaits tagged verification and deployment approval, and Stage 20
+awaits a maintenance cycle. No tag or deployment was created.
+[Successful attempt 3](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/48854533600/attempts/3)
+(`test-logs/20261212T080059Z-76360e20.log`).

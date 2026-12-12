@@ -4,8 +4,8 @@ Review open regressions at each release candidate. Recheck the ClearLedger
 expected-result matrix before accepting an adapter or linker change.
 Track the platform, reproducer, severity, owner when assigned, and
 verification needed to close each issue. The
-[roadmap](roadmap.md) records the outstanding hosted-runner and Windows
-native symlink gates.
+[roadmap](roadmap.md) records hosted-runner and native Windows symlink
+verification and the remaining release gates.
 
 ## Triage a regression
 

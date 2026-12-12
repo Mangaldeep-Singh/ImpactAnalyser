@@ -23,8 +23,8 @@ pytest discovers tests under tests/ with src on its path. mypy is a development 
 | Performance | Recorded cold/warm history, parser, reverse graph and caller data | Meet the [scale budgets](security-and-performance.md) and preserve output equivalence. |
 
 Use synthetic repositories and supplied schema/API artifacts. Keep credentials
-and production data out of fixtures. The CI definitions cover Windows, Linux
-and macOS. Hosted runs remain pending. Use the
+and production data out of fixtures. Hosted Windows, Linux and macOS runs
+passed on the `2722684` release checkpoint. Use the
 [strategy template](templates/testing-strategy-template.md) for stage-specific gates.
 
 ### Stage 8 acceptance fixtures
