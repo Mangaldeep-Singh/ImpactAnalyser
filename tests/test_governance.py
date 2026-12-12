@@ -89,9 +89,9 @@ def test_dashboard_can_record_a_review(changed_repository, tmp_path, monkeypatch
     monkeypatch.setenv("IMPACTANALYSER_STORE_DIR", str(tmp_path / "reports"))
     entry = Path(__file__).parents[1] / "src/impactanalyser/ui/dashboard.py"
     ui = testing.AppTest.from_file(str(entry), default_timeout=45).run()
-    for label, value in (("Local repository path", str(repo)), ("Base branch or ref", base)):
-        next(field for field in ui.text_input if field.label == label).set_value(value)
-    ui.run()
+    ui.text_input(key="comparison_repo").set_value(str(repo)).run()
+    ui.selectbox(key="base_ref").set_value("").run()
+    ui.text_input(key="base_ref_custom").set_value(base).run()
     next(button for button in ui.button if button.label == "Run comparison").click().run()
     next(field for field in ui.text_input if field.label == "Reviewer").set_value("Reviewer")
     next(field for field in ui.text_area if field.label == "Rationale").set_value("Reviewed")

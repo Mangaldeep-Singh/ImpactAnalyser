@@ -114,6 +114,7 @@ Prefix each command with `impactanalyser` or `& $ia`. Where available, `--format
 | `scan PATH` | `--format`, repeatable `--exclude NAME`, `--max-bytes N` (default 2,000,000, minimum 0). Reports inventory, skips and parse failures. |
 | `scan-python PATH` | `--root PATH`. Outputs JSON definitions. Omit root to infer context from the file. Invalid root, missing/unreadable file or syntax error exits 1. |
 | `oracle-coverage` | Emits the adapter's coverage declaration as JSON. |
+| `refs REPO` | `--format`. Lists the current branch, HEAD SHA, suggested base, local branches, remote-tracking refs, and tags from a local checkout. |
 | `profile REPO` | `--ref REF` (default `HEAD`), `--format`. Counts families and skipped files at a committed revision. |
 | `callers SYMBOL` | Required `--repo PATH`; `--ref REF` (default `HEAD`), `--format`. JSON includes direct sites and transitive paths. Text prints caller paths with evidence locations. |
 | `history compare [HEAD]` | `--repo PATH` (default `.`), `--base REF` (default `main`), `--format`, `--index PATH` to persist, `--working-tree` / `--no-working-tree` (default committed), `--languages KEYS` (comma-separated or repeatable). Supply a positional head ref or enable working-tree mode without a head. |
@@ -135,8 +136,17 @@ $index = Join-Path $env:LOCALAPPDATA 'ImpactAnalyser\clearledger.sqlite'
 New-Item -ItemType Directory -Force (Split-Path $index) | Out-Null
 & $ia history compare feature/remove-legacy-risk-code --repo $repo --base main --index $index --format json
 & $ia history compare --working-tree --base HEAD --repo $repo --format json
+& $ia refs $repo --format json
 & $ia callers fetch_merchant_exposure --repo $repo --ref main --format json
 ```
+
+`refs` reads local Git metadata. It returns up to 200 names per category,
+with `local_branches_truncated`, `remote_branches_truncated`, and
+`tags_truncated` indicating omitted entries. Local priority is `main`,
+`master`, then the checked-out branch, followed by other branch names in
+refname order. The suggested base follows that priority and falls back to
+`HEAD`. `current_branch` is null for a detached HEAD and `head_sha` is
+null in an unborn checkout. Remote-tracking refs reflect the local checkout.
 
 Set `IMPACTANALYSER_REPORT_DB` to the external SQLite file to look up an explicitly indexed report with `gates`, `export`, or `ci`. Without `--index`, the history CLI emits the comparison without persisting it. The API and dashboard persist comparisons in the configured store, which defaults to `~/.impactanalyser/reports`.
 
@@ -156,6 +166,7 @@ Use the exact prefixes below. Report IDs must be canonical UUID strings.
 | `GET /v1/health` | None. Version, API version, report schema version and status. |
 | `POST /v1/compare` | Required JSON `repo_path`; `base` defaults to `main`. Omitted/null `head` uses `HEAD` in committed mode. `working_tree`, `include_synthesis`, `include_plan`, `include_verification` default false; verification also requests a plan. Omit or null `head` for a preview. Optional `languages` array has at most 64 supported keys. Returns **201** with persisted report and enrichment. |
 | `POST /api/v1/repos/profile` | JSON `repo_path`, optional `ref` (default `HEAD`). Returns the resolved commit and supported/unsupported families with counts and layers, plus skips. |
+| `POST /api/v1/repos/refs` | JSON `repo_path` (1–4096 characters). Returns branch, HEAD, suggested base, arrays of names and the three truncation flags. Applies the configured repository scope. Invalid, non-Git and out-of-scope paths return 400; invalid body fields return 422. |
 | `POST /v1/callers` | JSON `repo_path`, `symbol`, optional `ref` (default `HEAD`). Returns direct calls and transitive caller paths with certainty and evidence. |
 | `POST /v1/source-search` | JSON `repo_path`, `query` (1–512 characters), `mode` (`callable`, `identifier`, `text` or `regex`), optional `ref` (default `HEAD`). Returns the resolved commit, matches, and result and scan limit indicators. Invalid queries and regex timeouts return 400. |
 | `GET /v1/reports` | `limit` 1–100 (default 50). Returns unexpired report summaries. |
@@ -193,10 +204,10 @@ The page starts with **ImpactAnalyser** and **Read-only revision comparison**. C
 |---|---|---|
 | 1 | **Workflow** → **New comparison** | Opens **Compare revisions**. |
 | 2 | **Local repository path** | Enter the local checkout directory inside the configured repository scope. Default `.`. Put a Windows path here. |
-| 3 | **Base branch or ref** | Default `main`. In a committed comparison the engine uses its merge base with the selected target; in a preview it uses this ref directly. |
-| 4 | **Preview uncommitted local changes (working tree)** | Off by default. When on, disables **Target branch or ref** and shows “The preview analyzes all supported source families present on disk.” Save editor buffers first. If staged and unstaged versions differ, the on-disk version wins. |
-| 5 | **Target branch or ref** | Default `HEAD`. Enter a ref such as `feature/remove-legacy-risk-code` or a commit SHA. |
-| 6 | **Refresh languages** | In committed mode, profiling also runs when repository, base or target inputs change. Refresh after moving a ref. A profile error is headed “Language profile unavailable.” Changing inputs can clear the active report. |
+| 3 | **Refresh branches and languages** | Discovery runs after the repository path is entered or changed. Refresh after creating, deleting, or moving a ref. Invalid paths show “Branch discovery unavailable.” and clear old selections and language results. |
+| 4 | **Base branch or ref** | Searchable selector with Git's suggested base, preferring `main`, then `master`, then the current branch, then `HEAD`. Select **Custom ref or commit SHA** to open **Base custom ref or commit SHA**. Committed mode uses the merge base with the selected target. Preview mode uses the base directly. |
+| 5 | **Preview uncommitted local changes (working tree)** | Off by default. When on, disables **Target branch or ref** and its custom field and shows “The preview analyzes all supported source families present on disk.” Save editor buffers first. If staged and unstaged versions differ, the on-disk version wins. |
+| 6 | **Target branch or ref** | Searchable selector with `HEAD` as the default. Choose a branch or select **Custom ref or commit SHA** to enter an expression such as `HEAD~1` or a SHA in **Target custom ref or commit SHA**. Selecting a different target refreshes the language profile. A valid checkout with an invalid comparison ref shows “Language profile unavailable.” |
 | 7 | **Unsupported families in target revision · {families}**, **Entries skipped while profiling · {count}** | Conditional captions. Counts describe detected files and skipped entries, respectively. When no supported entries were detected the UI says “No supported languages detected in the target revision.” |
 | 8 | **Languages to analyze** | Appears when the profile has supported families. Options are `Family (count)`, all selected by default. Deselect to narrow the scan; excluded supported files can make coverage partial. Counts are for the target revision. |
 | 9 | **Offline AI synthesis** | Checked by default. Requests cited offline summaries. |
@@ -206,7 +217,13 @@ The page starts with **ImpactAnalyser** and **Read-only revision comparison**. C
 
 **Workflow → Load report** opens **Stored reports**. **Recent comparisons** lists base → target and creation time in UTC, with no selection initially. **Or enter report ID** overrides the selection when populated. The **Load report** form button fetches the existing report and its saved enrichment from the configured store, without rerunning the comparison. Choose a row or enter its canonical UUID. If nothing happens, check that you clicked the form button. “Choose a comparison or enter a valid report ID.” calls for selecting a row or correcting the UUID. “Report not found or expired.” calls for checking the UUID, store and retention. “Report store unavailable.” calls for checking the store location and access. If you see “No reports have been stored yet.”, run a comparison in the same store first.
 
-**Workflow → Look up callers** opens its own form, outside the four comparison tabs. Set **Local repository path** (default `.`) and **Branch or ref** (default `HEAD`). **Search mode** controls how the query is interpreted.
+The selectors display local branches first, then `HEAD`, then refs
+labelled **Remote: {name}** and **Tag: {name}**. Equal names across these
+groups resolve separately. If the ref list is truncated, choose
+**Custom ref or commit SHA** for an omitted ref. A typed selector or SHA
+must resolve to a local commit before analysis.
+
+**Workflow → Look up callers** opens its own form, outside the four comparison tabs. Set **Local repository path** (default `.`) and select **Branch or ref** (default `HEAD`). Click **Refresh branches** after branches or tags move. Select **Custom ref or commit SHA** to use **Caller custom ref or commit SHA**. **Search mode** controls how the query is interpreted.
 
 | Mode | Query and action |
 |---|---|

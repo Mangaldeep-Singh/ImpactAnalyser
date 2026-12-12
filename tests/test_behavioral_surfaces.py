@@ -155,7 +155,7 @@ def test_behavioral_report_archive_synthesis_and_dashboard(behavioral_repo, tmp_
     ui.radio[0].set_value("Look up callers").run()
     next(field for field in ui.text_input if field.label == "Local repository path").set_value(
         str(repo)
-    )
+    ).run()
     next(
         field for field in ui.text_input if field.label == "Callable name or canonical ID"
     ).set_value("changed")

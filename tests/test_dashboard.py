@@ -38,8 +38,7 @@ def test_invalid_comparison_does_not_display_previous_report(tmp_path, monkeypat
     ui.run()
     next(field for field in ui.text_input if field.label == "Local repository path").set_value(
         "missing"
-    )
-    next(button for button in ui.button if button.label == "Run comparison").click().run()
+    ).run()
     assert not ui.exception
     assert any("missing or unavailable" in error.value for error in ui.error)
     assert not ui.metric
@@ -205,6 +204,8 @@ def test_dashboard_renders_report(case, metric, value, heading, monkeypatch, tmp
     monkeypatch.setenv("IMPACTANALYSER_REPOSITORY_ROOT", str(tmp_path))
     app = AppTest.from_file(str(DASHBOARD), default_timeout=25)
     detail = _detail(case)
+    app.run()
+    app.radio[0].set_value("Load report").run()
     app.session_state["active_report"] = detail
     app.run()
     assert not app.exception

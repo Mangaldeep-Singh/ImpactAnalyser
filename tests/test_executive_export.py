@@ -70,9 +70,9 @@ def test_export_and_context_across_archive_api_and_cli(repository, tmp_path, mon
     testing = pytest.importorskip("streamlit.testing.v1")
     dashboard = Path(__file__).parents[1] / "src/impactanalyser/ui/dashboard.py"
     ui = testing.AppTest.from_file(str(dashboard), default_timeout=45).run()
-    for label, value in (("Local repository path", str(repo)), ("Base branch or ref", base)):
-        next(field for field in ui.text_input if field.label == label).set_value(value)
-    ui.run()
+    ui.text_input(key="comparison_repo").set_value(str(repo)).run()
+    ui.selectbox(key="base_ref").set_value("").run()
+    ui.text_input(key="base_ref_custom").set_value(base).run()
     next(button for button in ui.button if button.label == "Run comparison").click().run()
     next(field for field in ui.selectbox if field.label == "Evidence location").select(
         ("schema.sql", 1)

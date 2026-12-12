@@ -11,14 +11,14 @@ every current control and expander. The
 |---|---|---|
 | **Workflow** | **New comparison** compares committed revisions or previews the working tree. **Load report** reads a saved SQLite report. **Look up callers** shows static call sites at a single committed ref. | Run again when a ref moves. Reload by ID to revisit a specific comparison. For a callable before or after a change, select that revision in caller lookup. |
 | **Local repository path** | Git checkout to analyse, under the configured allowed root. | Enter `D:\Build_with_codex\ClearLedger` to reproduce the examples. |
-| **Base branch or ref** | Baseline selector. Committed mode uses its common merge base with the target. Preview mode uses this ref directly. | Enter `main`. Confirm the resolved base shown beneath the result heading. |
+| **Refresh branches and languages** | Reloads saved Git refs and the selected committed target's language profile. | Refresh after a branch or tag changes. Invalid repositories clear the branch and language lists. |
+| **Base branch or ref** | Searchable baseline selector. Defaults to the suggested base. Committed mode uses its common merge base with the target. Preview mode uses this ref directly. | Select `main` or use **Custom ref or commit SHA**, then enter a value in **Base custom ref or commit SHA**. |
 | **Preview uncommitted local changes (working tree)** | Reads saved files on disk and disables the target-ref field. | Save your editor changes first. Use a committed comparison for release sign-off. |
-| **Target branch or ref** | Head selector inside that repository. | Enter `feature/remove-legacy-risk-code`, `HEAD`, or a commit SHA. A Windows path belongs in **Local repository path**. |
+| **Target branch or ref** | Searchable head selector, default `HEAD`. Changing it updates the language profile. Working-tree preview disables it. | Select a branch, remote-tracking ref, or tag. Select **Custom ref or commit SHA** to enter **Target custom ref or commit SHA**. |
 | **Offline AI synthesis** | Attaches the local grounded risk brief. | Enable it for a cited summary of the deterministic findings and diagnostics. |
 | **Migration planning** | Attaches rollout steps and rollback triggers. | Enable it when deciding how to sequence a change. |
 | **Structural verification** | Attaches validation of the report and plan contract and requests the plan. | Enable it to see passed, pending and manual checks. |
 | **Languages to analyze** | Shows supported families found at the target revision, with file counts. | Keep the default selection for broad coverage. Deselect a family for a scoped run and review the resulting coverage diagnostics. |
-| **Refresh languages** | Reads the selected repository and refs again. | Refresh after a branch moves or a new family is committed. |
 | **Run comparison** | Reads the selected commits or working tree and stores the result. | Wait for the spinner to disappear and confirm the report heading and resolved SHAs or fingerprint. An invalid submission clears the previous result. |
 | **Recent comparisons**, **Or enter report ID**, **Load report** | Select a saved comparison or supply its lowercase UUID. A typed ID takes precedence. | Use the ID to share a reference within the same local store. Compare again if the report has expired. |
 
@@ -93,7 +93,9 @@ the caller workflow. If a Java name is overloaded, choose a fully
 qualified ID with the parameter types shown in the lookup message.
 
 Choose **Look up callers** and provide the same local repository path as for
-a comparison. **Branch or ref** selects one committed revision. Enter a
+a comparison. **Branch or ref** selects one committed revision. Use
+**Refresh branches** after refs change, or choose **Custom ref or commit SHA**
+to open **Caller custom ref or commit SHA**. Enter a
 simple name such as `fetch_merchant_exposure`, a qualified Oracle name such
 as `CORE_LEDGER.PKG_AUDIT_LOGGER.LOG_EVENT`, or a canonical or occurrence ID.
 Enter it in **Callable name or canonical ID** and click **Look up callers**.

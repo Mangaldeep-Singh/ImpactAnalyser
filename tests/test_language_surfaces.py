@@ -69,13 +69,8 @@ def test_dashboard_profiles_and_inspects_ml_skew(ml_repository, tmp_path, monkey
     monkeypatch.setenv("IMPACTANALYSER_REPOSITORY_ROOT", str(tmp_path))
     monkeypatch.setenv("IMPACTANALYSER_STORE_DIR", str(tmp_path / "reports"))
     ui = testing.AppTest.from_file(str(DASHBOARD), default_timeout=45).run()
-    next(field for field in ui.text_input if field.label == "Local repository path").set_value(
-        str(ml_repository)
-    )
-    next(field for field in ui.text_input if field.label == "Base branch or ref").set_value(
-        "ml-base"
-    )
-    ui.run()
+    ui.text_input(key="comparison_repo").set_value(str(ml_repository)).run()
+    ui.selectbox(key="base_ref").set_value("refs/tags/ml-base").run()
     assert not ui.exception and not ui.error
     languages = next(field for field in ui.multiselect if field.label == "Languages to analyze")
     assert set(languages.options) == {
@@ -109,8 +104,7 @@ def test_dashboard_profiles_and_inspects_ml_skew(ml_repository, tmp_path, monkey
     scoped = ui.session_state["active_report"].report
     assert scoped.coverage == "partial"
     assert any(row.rule_id == "snapshot.language_scope" for row in scoped.diagnostics)
-    next(field for field in ui.text_input if field.label == "Target branch or ref").set_value(
-        "missing-ref"
-    ).run()
+    ui.selectbox(key="target_ref").set_value("").run()
+    ui.text_input(key="target_ref_custom").set_value("missing-ref").run()
     assert not ui.exception
     assert ui.error and not ui.metric and not ui.multiselect

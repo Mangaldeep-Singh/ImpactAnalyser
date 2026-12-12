@@ -63,9 +63,9 @@ def test_dashboard_wildcard_opens_exact_caller_report(invoice_repo, tmp_path, mo
     ui = testing.AppTest.from_file(str(dashboard), default_timeout=30).run()
     ui.radio[0].set_value("Look up callers").run()
     ui.selectbox[0].set_value("Callable wildcard").run()
-    ui.text_input[0].set_value(str(invoice_repo))
-    ui.text_input[2].set_value("archive_*")
-    ui.button[0].click().run()
+    ui.text_input(key="caller_repo").set_value(str(invoice_repo)).run()
+    next(item for item in ui.text_input if item.label == "Search query").set_value("archive_*")
+    next(item for item in ui.button if item.label == "Search committed source").click().run()
     assert not ui.exception
     match = next(field for field in ui.selectbox if field.label == "Matching callable")
     assert match.value == "py://invoice:archive_invoice"
@@ -85,9 +85,9 @@ def test_dashboard_source_search(invoice_repo, tmp_path, monkeypatch, mode, quer
     ui = testing.AppTest.from_file(str(dashboard), default_timeout=30).run()
     ui.radio[0].set_value("Look up callers").run()
     ui.selectbox[0].set_value(mode).run()
-    ui.text_input[0].set_value(str(invoice_repo))
-    ui.text_input[2].set_value(query)
-    ui.button[0].click().run()
+    ui.text_input(key="caller_repo").set_value(str(invoice_repo)).run()
+    next(item for item in ui.text_input if item.label == "Search query").set_value(query)
+    next(item for item in ui.button if item.label == "Search committed source").click().run()
     assert not ui.exception and not ui.error
     assert list(ui.dataframe[0].value["Line"]) == lines
 

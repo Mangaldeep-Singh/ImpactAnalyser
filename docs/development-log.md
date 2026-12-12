@@ -480,3 +480,16 @@ A disposable Streamlit server found 35 Python identifier lines and
 `main` and then shut down. ClearLedger status stayed clean
 (`test-logs/20261212T080737Z-d4e40fc2.log`,
 `test-logs/20261212T080800Z-f8316f50.log`).
+
+## 2026-12-12 — Automatic repository ref discovery
+
+`eb85213` added bounded branch, remote-tracking ref and tag discovery through
+the isolated Git reader, CLI and API. `6a8aad3` added searchable dashboard
+selectors and custom commit expressions for comparison and caller lookup.
+The selectors send qualified Git names to distinguish refs in different
+namespaces. Remote-tracking results come from local metadata.
+
+The read-only ClearLedger check displayed all 12 local branches in each
+selector and refreshed the notebook language profile when the target
+changed to `ml-main`. ClearLedger remained on `main` at `8743074` with
+empty status (`test-logs/20261212T083647Z-c4d25bd2.log`).
