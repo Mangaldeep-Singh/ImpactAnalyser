@@ -99,6 +99,12 @@ as `CORE_LEDGER.PKG_AUDIT_LOGGER.LOG_EVENT`, or a canonical or occurrence ID.
 Enter it in **Callable name or canonical ID** and click **Look up callers**.
 Resolve an ambiguity with an exact ID.
 
+The **Search mode** selector also offers **Callable wildcard**, **Python
+identifier**, **Literal text**, and **Regular expression**. Use **Search
+query** and **Search committed source** in these modes. Python identifier
+search finds exact tokens, including variable references. See the
+[manual](complete-manual.md#sidebar-and-workflow) for examples and limits.
+
 **Static callers** shows the selected symbol and commit. **Direct call sites · {count}**
 expands each immediate caller with the original file, line, rule and
 snippet. **Inspect a caller path** selects one direct or transitive caller

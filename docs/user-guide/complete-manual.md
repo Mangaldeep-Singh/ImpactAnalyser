@@ -157,6 +157,7 @@ Use the exact prefixes below. Report IDs must be canonical UUID strings.
 | `POST /v1/compare` | Required JSON `repo_path`; `base` defaults to `main`. Omitted/null `head` uses `HEAD` in committed mode. `working_tree`, `include_synthesis`, `include_plan`, `include_verification` default false; verification also requests a plan. Omit or null `head` for a preview. Optional `languages` array has at most 64 supported keys. Returns **201** with persisted report and enrichment. |
 | `POST /api/v1/repos/profile` | JSON `repo_path`, optional `ref` (default `HEAD`). Returns the resolved commit and supported/unsupported families with counts and layers, plus skips. |
 | `POST /v1/callers` | JSON `repo_path`, `symbol`, optional `ref` (default `HEAD`). Returns direct calls and transitive caller paths with certainty and evidence. |
+| `POST /v1/source-search` | JSON `repo_path`, `query` (1–512 characters), `mode` (`callable`, `identifier`, `text` or `regex`), optional `ref` (default `HEAD`). Returns the resolved commit, matches, and result and scan limit indicators. Invalid queries and regex timeouts return 400. |
 | `GET /v1/reports` | `limit` 1–100 (default 50). Returns unexpired report summaries. |
 | `GET /reports/{report_id}` | Original stored comparison JSON, without the detail envelope. |
 | `GET /v1/reports/{report_id}` | Comparison, grouped gates, and optional synthesis, plan and verification. |
@@ -205,7 +206,17 @@ The page starts with **ImpactAnalyser** and **Read-only revision comparison**. C
 
 **Workflow → Load report** opens **Stored reports**. **Recent comparisons** lists base → target and creation time in UTC, with no selection initially. **Or enter report ID** overrides the selection when populated. The **Load report** form button fetches the existing report and its saved enrichment from the configured store, without rerunning the comparison. Choose a row or enter its canonical UUID. If nothing happens, check that you clicked the form button. “Choose a comparison or enter a valid report ID.” calls for selecting a row or correcting the UUID. “Report not found or expired.” calls for checking the UUID, store and retention. “Report store unavailable.” calls for checking the store location and access. If you see “No reports have been stored yet.”, run a comparison in the same store first.
 
-**Workflow → Look up callers** opens its own form, outside the four comparison tabs. Enter **Local repository path** (default `.`), **Branch or ref** (default `HEAD`), and **Callable name or canonical ID**, then click **Look up callers**. Use an exact simple or qualified callable name, canonical ID, or occurrence ID. For Oracle, use a qualified name. When several definitions match, use an exact ID from the error; for overloaded Java methods, include the reported parameter descriptor. This workflow searches committed static call links. Wildcards, variables, and text search are outside the implemented lookup contract.
+**Workflow → Look up callers** opens its own form, outside the four comparison tabs. Set **Local repository path** (default `.`) and **Branch or ref** (default `HEAD`). **Search mode** controls how the query is interpreted.
+
+| Mode | Query and action |
+|---|---|
+| **Exact callable** | Enter a name, canonical ID or occurrence ID in **Callable name or canonical ID** and click **Look up callers**. Try a qualified name for Oracle. Use the exact ID from the error when several definitions match, including the parameter descriptor for Java overloads. |
+| **Callable wildcard** | Enter a pattern such as `archive_*` in **Search query** and click **Search committed source**. Pick a **Matching callable** and use **Show callers for selected match**. |
+| **Python identifier** | Enter a Python name such as `status_code` in **Search query** and click **Search committed source**. Finds exact lexical tokens in Python files, including variable uses. String and comment text is excluded. |
+| **Literal text** | Enter the exact, case-sensitive text in **Search query** and click **Search committed source**. |
+| **Regular expression** | Enter a pattern such as `\bstatus_code\b` without slash delimiters. Click **Search committed source**. Matching is line by line and case-sensitive by default. Add `(?i)` for case-insensitive matching. Narrow the expression if it times out. |
+
+**Search matches** lists results for the displayed commit. Text, identifier and regex modes show **File**, **Line**, and a bounded **Source** excerpt. Search uses committed files at the selected ref, returns up to 100 results, and indicates skipped files. Use regex for a name in a non-Python file, such as a SQL column reference.
 
 **Static callers** shows the target's canonical ID and **Commit {sha} · {count} callers**. With direct calls, **Direct call sites · {count}** is collapsed initially. Each entry shows `target ← source · certainty`, then `Source · file:line · rule` and the available snippet. Inspect the cited line to confirm what is called and where. Without direct calls, the page reports that none were resolved. **Inspect a caller path** appears when callers exist. Options show caller ID, certainty and hop count. Read the selected path from the target outward; inspect the weakest hop before treating an indirect caller as affected.
 

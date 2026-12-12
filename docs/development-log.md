@@ -457,3 +457,26 @@ Stage 19 awaits tagged verification and deployment approval, and Stage 20
 awaits a maintenance cycle. No tag or deployment was created.
 [Successful attempt 3](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/48854533600/attempts/3)
 (`test-logs/20261212T080059Z-76360e20.log`).
+
+## 2026-12-12 — Caller and source search
+
+The earlier wildcard and identifier implementation existed on
+`codex/caller-wildcard-search`. The dashboard now exposes it on the
+current codebase alongside regular-expression and literal search.
+The new endpoint reuses the repository scope guard. Search reads
+committed source and bounds results, bytes and regex match time.
+Identifier mode matches Python name tokens without matching strings
+or comments.
+
+The search and dashboard tests returned `16 passed in 68.58s`, with
+warnings treated as errors. Ruff returned `All checks passed!`, and
+mypy found no issues in 66 source files
+(`test-logs/20261212T080346Z-01d4a5dd.log`,
+`test-logs/20261212T080346Z-5cd6da0a.log`,
+`test-logs/20261212T080346Z-886e271d.log`).
+
+A disposable Streamlit server found 35 Python identifier lines and
+78 regular-expression matches for `risk_tier_code` on ClearLedger
+`main` and then shut down. ClearLedger status stayed clean
+(`test-logs/20261212T080737Z-d4e40fc2.log`,
+`test-logs/20261212T080800Z-f8316f50.log`).

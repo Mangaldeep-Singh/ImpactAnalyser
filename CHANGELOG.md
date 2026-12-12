@@ -15,6 +15,8 @@ Record user-visible changes under Unreleased. At release, move entries to a vers
 - Inline evidence diffs, offline HTML and Markdown exports, CI merge policy, and SARIF 2.1.0.
 - History expiry pruning, release acceptance tests and recorded local scale benchmarks.
 - Multi-platform CI and tagged wheel and sdist verification workflows.
+- Callable wildcard, Python identifier, literal text and regular-expression search
+  across committed source in the dashboard and local HTTP API.
 
 ### Changed
 
@@ -23,6 +25,8 @@ Record user-visible changes under Unreleased. At release, move entries to a vers
   v1 stored reports remain readable.
 
 ### Fixed
+
+- Hosted Unix mypy checks and wheel smoke tests in fresh builder environments.
 
 ### Security
 

@@ -14,6 +14,7 @@ dependencies = [
   "PyYAML>=6,<7",
   "typer>=0.12,<1.0",
   "pydantic>=2.7,<3.0",
+  "regex>=2026.11,<2027",
   "networkx>=3.3,<4.0",
   "sqlglot>=25,<30",
   "tree-sitter>=0.25,<0.28",
@@ -25,7 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6", "mypy>=1.11", "httpx2>=2,<3"]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6", "mypy>=1.11", "httpx2>=2,<3", "types-regex"]
 dashboard = ["streamlit>=1.38"]
 postgres = ["psycopg[binary]>=3.2", "sqlalchemy>=2.0"]
 

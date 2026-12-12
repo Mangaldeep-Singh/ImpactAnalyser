@@ -12,6 +12,7 @@ from impactanalyser.api.service import (
     ProfileRequest,
     ReportDetail,
     ReportService,
+    SourceSearchRequest,
     StoreUnavailable,
     canonical_report_id,
 )
@@ -20,6 +21,7 @@ from impactanalyser.export.executive import ExecutiveFormat, render_executive
 from impactanalyser.governance import Decision, GateStatus, SignoffLedger, SignoffRequest
 from impactanalyser.history.callers import CallerReport
 from impactanalyser.history.models import SourceFindingEvidence
+from impactanalyser.history.search import SearchMode, SearchReport
 from impactanalyser.languages.registry import REGISTRY, RepositoryProfile
 from impactanalyser.migration.planning import verify_migration
 from impactanalyser.ui.view_model import ImpactRow, blast_chart, filter_impacts, impacts, summary
@@ -46,22 +48,94 @@ def _call_site(hop: DependencyEdge) -> None:
             st.code(evidence.snippet, language=None)
 
 
+_SOURCE_SEARCH_MODES: dict[str, SearchMode] = {
+    "Callable wildcard": "callable",
+    "Python identifier": "identifier",
+    "Literal text": "text",
+    "Regular expression": "regex",
+}
+
+
+def _clear_caller_search() -> None:
+    st.session_state.pop("caller_report", None)
+    st.session_state.pop("source_search", None)
+
+
 def _caller_lookup(service: ReportService) -> None:
+    selection = st.sidebar.selectbox(
+        "Search mode", ["Exact callable", *_SOURCE_SEARCH_MODES], on_change=_clear_caller_search,
+    )
+    mode = _SOURCE_SEARCH_MODES.get(selection or "")
     with st.sidebar.form("caller_lookup"):
         repo = st.text_input("Local repository path", value=".", max_chars=4096)
         ref = st.text_input("Branch or ref", value="HEAD", max_chars=512)
-        symbol = st.text_input("Callable name or canonical ID", max_chars=512)
-        submitted = st.form_submit_button("Look up callers", type="primary")
+        query = st.text_input(
+            "Search query" if mode else "Callable name or canonical ID", max_chars=512,
+        )
+        submitted = st.form_submit_button(
+            "Search committed source" if mode else "Look up callers", type="primary",
+        )
     if submitted:
+        _clear_caller_search()
+        try:
+            with st.spinner("Reading the committed revision…"):
+                if mode:
+                    search = SourceSearchRequest(repo_path=repo, ref=ref, mode=mode, query=query)
+                    st.session_state["source_search"] = (search, service.search(search))
+                else:
+                    caller = CallersRequest(repo_path=repo, ref=ref, symbol=query)
+                    st.session_state["caller_report"] = service.callers(caller)
+        except ValueError as exc:
+            message = str(exc) if isinstance(exc, InvalidComparison) else "Enter a search value."
+            st.error(message)
+    if mode:
+        if saved := st.session_state.get("source_search"):
+            _search_results(service, *saved)
+        elif not submitted:
+            st.info("Enter a query to search a committed revision.")
+    else:
+        _render_callers(st.session_state.get("caller_report"))
+
+
+def _search_results(
+    service: ReportService, request: SourceSearchRequest, results: SearchReport,
+) -> None:
+    st.subheader("Search matches")
+    st.caption(f"Commit {results.commit_sha} · {len(results.matches)} matches")
+    if results.limited:
+        st.warning("Showing the first 100 matches. Narrow the search to see other matches.")
+    if results.skipped_files:
+        st.caption(f"{results.skipped_files} files were skipped within the scanned scope.")
+    if not results.matches:
+        st.info("No matches found in the scanned source.")
+        return
+    if request.mode != "callable":
+        st.dataframe(
+            [
+                {"File": row.file, "Line": row.line, "Source": row.snippet}
+                for row in results.matches
+            ],
+            hide_index=True,
+        )
+        return
+    options = {
+        row.symbol: f"{row.symbol} · {row.file}:{row.line}" for row in results.matches if row.symbol
+    }
+    target = st.selectbox("Matching callable", options, format_func=options.__getitem__)
+    if target and st.button("Show callers for selected match"):
         st.session_state.pop("caller_report", None)
         try:
-            with st.spinner("Reading static calls from the committed revision…"):
-                request = CallersRequest(repo_path=repo, ref=ref, symbol=symbol)
-                st.session_state["caller_report"] = service.callers(request)
-        except ValueError as exc:
-            message = str(exc) if isinstance(exc, InvalidComparison) else "Enter a callable name."
-            st.error(message)
-    report = st.session_state.get("caller_report")
+            caller = CallersRequest(
+                repo_path=request.repo_path, ref=results.commit_sha, symbol=target,
+            )
+            st.session_state["caller_report"] = (target, service.callers(caller))
+        except InvalidComparison as exc:
+            st.error(str(exc))
+    if (selected := st.session_state.get("caller_report")) and selected[0] == target:
+        _render_callers(selected[1])
+
+
+def _render_callers(report: CallerReport | None) -> None:
     if not isinstance(report, CallerReport):
         st.info("Choose a committed ref and enter a callable name or canonical ID.")
         return

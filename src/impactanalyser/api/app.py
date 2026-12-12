@@ -17,6 +17,7 @@ from impactanalyser.api.service import (
     ReportDetail,
     ReportService,
     ReportSummary,
+    SourceSearchRequest,
     StoreUnavailable,
     canonical_report_id,
 )
@@ -25,6 +26,7 @@ from impactanalyser.export.executive import ExecutiveFormat
 from impactanalyser.governance import SignoffLedger, SignoffRequest
 from impactanalyser.history.callers import CallerReport
 from impactanalyser.history.models import BlastRadius, HistoryRecord
+from impactanalyser.history.search import SearchReport
 from impactanalyser.languages.registry import RepositoryProfile
 
 
@@ -76,6 +78,10 @@ def create_app(service: ReportService | None = None) -> FastAPI:
     @app.post("/v1/callers", response_model=CallerReport)
     def callers(request: CallersRequest) -> CallerReport:
         return reports.callers(request)
+
+    @app.post("/v1/source-search", response_model=SearchReport)
+    def source_search(request: SourceSearchRequest) -> SearchReport:
+        return reports.search(request)
 
     @app.get("/v1/reports", response_model=list[ReportSummary])
     def list_reports(limit: int = Query(default=50, ge=1, le=100)) -> list[ReportSummary]:

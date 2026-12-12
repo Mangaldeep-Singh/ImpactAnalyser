@@ -34,6 +34,7 @@ from impactanalyser.history.comparison import compare_repository, persist_compar
 from impactanalyser.history.git_reader import GitReader, HistoryError
 from impactanalyser.history.index import ReportArchive, StoredComparison, repository_id
 from impactanalyser.history.models import CompareReport, Diagnostic, HistoryRecord
+from impactanalyser.history.search import SearchMode, SearchReport, search_source
 from impactanalyser.languages.registry import (
     RepositoryProfile,
     profile_revision,
@@ -95,6 +96,15 @@ class CallersRequest(BaseModel):
     repo_path: str = Field(min_length=1, max_length=4096)
     symbol: str = Field(min_length=1, max_length=512)
     ref: str = Field(default="HEAD", min_length=1, max_length=512)
+
+
+class SourceSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    repo_path: str = Field(min_length=1, max_length=4096)
+    query: str = Field(min_length=1, max_length=512)
+    ref: str = Field(default="HEAD", min_length=1, max_length=512)
+    mode: SearchMode
 
 
 class GateDetail(HistoryRecord):
@@ -237,6 +247,15 @@ class ReportService:
             raise InvalidComparison("Revision or caller lookup is unavailable") from exc
         except (OSError, ValueError, RecursionError) as exc:
             raise InvalidComparison("Revision or caller lookup is unavailable") from exc
+
+    def search(self, request: SourceSearchRequest) -> SearchReport:
+        reader = self._reader(request.repo_path)
+        try:
+            return search_source(reader, request.ref, request.mode, request.query)
+        except (HistoryError, OSError, RecursionError) as exc:
+            raise InvalidComparison("Revision or source search is unavailable") from exc
+        except ValueError as exc:
+            raise InvalidComparison(str(exc)) from exc
 
     def compare(self, request: CompareRequest) -> ReportDetail:
         reader = self._reader(request.repo_path)
