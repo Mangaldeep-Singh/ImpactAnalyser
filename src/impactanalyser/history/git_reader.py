@@ -10,7 +10,7 @@ from typing import BinaryIO
 from impactanalyser.history.models import BlameLine, Comparison, FileDelta, RepositoryRefs, Revision
 
 _OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
-_SELECTOR = re.compile(r"[^\s\x00-\x1f\x7f:\\]{1,512}")
+_SELECTOR = re.compile(r"[^\x00-\x20\x7f:\\]{1,512}")
 _MAX_OUTPUT = 16 * 1024 * 1024
 _REF_LIMIT = 200
 _GIT_NAME = "git.exe" if os.name == "nt" else "git"
@@ -158,10 +158,19 @@ class GitReader:
         )
         return [_decode_utf8_path(ref).removeprefix(namespace) for ref in output.splitlines()]
 
+    def _current_branch(self) -> str | None:
+        ref = self._git("symbolic-ref", "--quiet", "HEAD", accepted=(0, 1)).strip()
+        return _decode_utf8_path(ref).removeprefix("refs/heads/") or None
+
+    def _local_branch_tip(self, branch: str) -> bytes:
+        # Unlike rev-parse, show-ref verifies an exact name without revision suffix expansion.
+        return self._git(
+            "show-ref", "--verify", "--hash", "--", f"refs/heads/{branch}", accepted=(0, 1, 128),
+        ).strip()
+
     def list_refs(self) -> RepositoryRefs:
         """List local ref names without contacting remotes or refreshing the index."""
-        symbolic = self._git("symbolic-ref", "--quiet", "HEAD", accepted=(0, 1)).strip()
-        current = _decode_utf8_path(symbolic).removeprefix("refs/heads/") or None
+        current = self._current_branch()
         head = self._git("rev-parse", "--verify", "--quiet", "HEAD^{commit}", accepted=(0, 1))
         head_sha = head.strip().decode("ascii") or None
         if head_sha is not None and not _OID.fullmatch(head_sha):
@@ -174,13 +183,7 @@ class GitReader:
         priority: list[str] = []
         for branch in dict.fromkeys(("main", "master", current)):
             if branch is not None and (
-                branch in local
-                or (
-                    local_truncated and self._git(
-                        "rev-parse", "--verify", "--quiet", "--end-of-options",
-                        f"refs/heads/{branch}", accepted=(0, 1),
-                    )
-                )
+                branch in local or (local_truncated and self._local_branch_tip(branch))
             ):
                 priority.append(branch)
         ordered = [*priority, *(name for name in local if name not in priority)]
@@ -248,17 +251,13 @@ class GitReader:
         bases = self._git("merge-base", "--all", base_tip, head_sha, accepted=(0, 1)).splitlines()
         if len(bases) != 1:
             raise HistoryError("Comparison requires a unique available merge base")
-        ref = self._git("symbolic-ref", "--quiet", "HEAD", accepted=(0, 1)).decode().strip()
-        branch = ref.removeprefix("refs/heads/") if head == "HEAD" and ref else None
-        if head != "HEAD":
-            branch = next(
-                (
-                    b
-                    for b in (head, head.removeprefix("refs/heads/"))
-                    if f"refs/heads/{b}" in self.refs()
-                ),
-                None,
-            )
+        branch = None
+        if head == "HEAD":
+            branch = self._current_branch()
+        elif not head.startswith(("refs/remotes/", "refs/tags/")):
+            local = head.removeprefix("refs/heads/")
+            if self._local_branch_tip(local) == head_sha.encode("ascii"):
+                branch = local
         return Comparison(
             requested_base=base,
             requested_head=head,

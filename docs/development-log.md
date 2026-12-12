@@ -493,3 +493,11 @@ The read-only ClearLedger check displayed all 12 local branches in each
 selector and refreshed the notebook language profile when the target
 changed to `ml-main`. ClearLedger remained on `main` at `8743074` with
 empty status (`test-logs/20261212T083647Z-c4d25bd2.log`).
+
+A separate review pass found that comparisons still enumerated refs to
+record branch provenance. The follow-up uses an exact lookup and exercises
+branch and tag collisions, remote refs and relative commit selectors. The
+dashboard tests also verify that moving a selected branch refreshes its
+language profile. Git history and ref discovery returned
+`13 passed in 81.56s (0:01:21)`
+(`test-logs/20261212T084319Z-e0f21411.log`).

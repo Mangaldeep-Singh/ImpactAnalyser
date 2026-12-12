@@ -95,9 +95,7 @@ def test_preview_interfaces(dirty_repository, tmp_path, monkeypatch):
     monkeypatch.setenv("IMPACTANALYSER_STORE_DIR", str(tmp_path / "reports"))
     dashboard = Path(__file__).parents[1] / "src/impactanalyser/ui/dashboard.py"
     ui = testing.AppTest.from_file(str(dashboard), default_timeout=45).run()
-    next(field for field in ui.text_input if field.label == "Local repository path").set_value(
-        str(repo)
-    )
+    ui.text_input(key="comparison_repo").set_value(str(repo)).run()
     ui.toggle(key="working_tree").set_value(True).run()
     next(button for button in ui.button if button.label == "Run comparison").click().run()
     assert not ui.exception and not ui.error

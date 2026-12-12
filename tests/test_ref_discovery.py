@@ -59,6 +59,23 @@ def test_ref_defaults_for_master_detached_and_unborn(repository, tmp_path):
     assert refs.head_sha is None and not refs.local_branches
 
 
+def test_comparison_resolves_branch_provenance_without_listing_refs(repository, monkeypatch):
+    repo, base, head = repository
+    git(repo, "update-ref", "refs/tags/main", base)
+    git(repo, "update-ref", "refs/remotes/origin/main", base)
+    reader = GitReader(repo)
+
+    def unexpected_list():
+        pytest.fail("Branch provenance must use an exact ref lookup")
+
+    monkeypatch.setattr(reader, "refs", unexpected_list)
+    branch = reader.compare(base, "refs/heads/main")
+    assert branch.branch == "main" and branch.head_sha == head
+    for selector in ("refs/tags/main", "refs/remotes/origin/main", "refs/heads/main~1"):
+        comparison = reader.compare(base, selector)
+        assert comparison.branch is None and comparison.head_sha == base
+
+
 def test_each_ref_category_is_bounded_and_priority_branches_survive_the_cap(repository):
     repo, _, head = repository
     git(repo, "switch", "-c", "zz/current")
@@ -163,6 +180,11 @@ def test_comparison_selectors_follow_target_and_handle_custom_and_invalid_paths(
     assert "newly-created" in ui.selectbox(key="target_ref").options
     assert ui.selectbox(key="target_ref").value == "refs/heads/python"
     assert ui.multiselect(key="profile_selection").options == ["Python (1)"]
+    git(repo, "branch", "-f", "python", head)
+    next(button for button in ui.button if button.label == "Refresh branches and languages") \
+        .click().run()
+    assert ui.selectbox(key="target_ref").value == "refs/heads/python"
+    assert not ui.multiselect
     ui.text_input(key="comparison_repo").set_value("missing").run()
     assert not ui.selectbox and not ui.multiselect
     assert not ui.exception
