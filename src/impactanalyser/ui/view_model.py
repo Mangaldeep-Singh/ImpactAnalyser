@@ -244,7 +244,7 @@ def blast_chart(
             },
             {
                 "data": {"values": points},
-                "mark": {"type": "text", "dy": -13, "limit": 155},
+                "mark": {"type": "text", "dy": -13, "limit": 155, "fill": "currentColor"},
                 "encoding": {**xy, "text": {"field": "label"}},
             },
         ],

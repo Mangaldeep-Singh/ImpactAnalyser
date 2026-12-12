@@ -26,6 +26,7 @@ Record user-visible changes under Unreleased. At release, move entries to a vers
 
 ### Fixed
 
+- Blast-radius graph labels use the active dashboard text color.
 - Hosted Unix mypy checks and wheel smoke tests in fresh builder environments.
 
 ### Security

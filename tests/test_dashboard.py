@@ -125,6 +125,7 @@ def test_view_model_uses_witnessed_edges_and_source_paths():
     chart = blast_chart(detail.report, row.finding.target_id)
     assert chart and len(chart["layer"][0]["data"]["values"]) == 1
     assert chart["resolve"]["scale"]["color"] == "independent"
+    assert chart["layer"][2]["mark"]["fill"] == "currentColor"
     assert chart["layer"][2]["encoding"]["x"]["scale"]["padding"] >= 78
     assert chart["layer"][2]["encoding"]["y"]["scale"]["padding"] > 13
     points = chart["layer"][1]["data"]["values"]
