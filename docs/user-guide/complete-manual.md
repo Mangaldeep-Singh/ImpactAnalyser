@@ -285,7 +285,7 @@ The comparison tabs appear in this order: **Blast radius & code**, **Manual-revi
 | **File** | Consumer source path, potentially including a notebook cell suffix. |
 | **Target** | Changed symbol whose dependency is being reviewed. |
 
-**Inspect a finding** selects a consumer and pointer. Read the exact rule and **confidence** score. Each evidence span shows `base` or `head`, `file:line` (or range), rule, optional adapter and certainty, and any snippet. Use the revision to distinguish original declarations from head-side evidence. The inspector exposes these collapsibles in order:
+**Inspect a finding** selects a consumer and pointer. Read the exact rule and **confidence** score. A removal rule can describe the old identity after a rename. Check the actual change evidence and the surviving head reference. Each **Evidence {index} · {citation}** block shows its zero-based position in the finding, revision, file and line or range, rule, optional adapter and certainty, and any snippet. **Evidence location** groups unique file and line pairs in sorted order. Use the citation to match evidence from the risk brief.
 
 | Header | When and default | Contents and next action |
 |---|---|---|
@@ -326,6 +326,8 @@ If synthesis was requested, the **Coverage {coverage} · {findings} findings and
 
 Each panel displays `[certainty] statement`, a finding/diagnostic pointer, and one or more evidence pointers. For example, `/findings/3/evidence/0` is a span in the fourth finding of the same report. If present, **Deterministic fallback · {reason}** explains why fallback was used. “No claims within this specialist’s evidence scope.” means the panel has no grounded claims to display. Follow citations and review certainty before using the text in a release decision.
 
+**Inspect a citation** appears below the specialist panels when claims contain citations. It starts collapsed. Under **Report citation**, choose a finding to see its rule, certainty, target, consumer and numbered evidence. An evidence pointer opens the exact span. A diagnostic pointer opens its rule, certainty, reason and any saved location or excerpt. Check scope in **Manual-review gates** before treating a diagnostic as a sign-off requirement.
+
 ### Migration & verification
 
 The heading is **Safe additive fast path**, **Phased rollout**, or **Manual planning review**. The caption counts **{count} consumers · {count} manual-review gates**. When no plan was requested the tab says so. The following expanders appear only for steps in the saved plan, each **expanded** by default. The additive plan contains **Expand** and **Validate**; a phased plan can contain all six.
@@ -342,6 +344,8 @@ The heading is **Safe additive fast path**, **Phased rollout**, or **Manual plan
 Every phase shows the saved **action** text, **Rollback trigger — {condition}**, and the list of checks. Execute or adapt suggested checks separately in your release process. The dashboard only displays them.
 
 **Verification checks** appears below the steps. With verification enabled, **Result** is `passed`, `failed`, `manual`, or `pending`; **Check** is the machine-readable check name; **Evidence** is the supporting pointer if available; **Detail** explains the result or next evidence to supply. `preflight.plan_contract` checks structure and report identity. Revision, analysis-scope, confirmed-impact and manual-gate checks can restrict readiness. `post_step.source_contract` and `post_step.consumer_readiness` can ask for a new comparison or controlled evidence. Pending post-step work can coexist with a successful preflight.
+
+Run operational tests through your release process and provide fresh evidence for post-step checks. Dashboard preflight evaluates the report, plan and review evidence.
 
 ### Screenshot index
 

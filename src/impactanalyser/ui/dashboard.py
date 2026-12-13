@@ -1,5 +1,6 @@
 """Streamlit entry point for local comparison and report inspection."""
 
+import re
 from collections import Counter
 
 import streamlit as st
@@ -379,6 +380,11 @@ def _evidence(item: SourceFindingEvidence) -> None:
         st.code(item.snippet, language=None)
 
 
+def _finding_evidence(pointer: str, index: int, item: SourceFindingEvidence) -> None:
+    st.text(f"Evidence {index} · {pointer}/evidence/{index}")
+    _evidence(item)
+
+
 def _consumer_filters(rows: list[ImpactRow], *, graph: bool = False) -> tuple[str, str]:
     left, right = st.columns(2)
     prefix = "Graph consumer" if graph else "Consumer"
@@ -466,13 +472,18 @@ def _blast_radius(service: ReportService, detail: ReportDetail) -> None:
         return
     row = next(item for item in filtered if item.finding_id == selection)
     st.text(f"{row.finding.rule_id} · confidence {row.finding.confidence:.2f}")
+    if "_REMOVED" in row.finding.rule_id:
+        st.caption(
+            "The old target identity is absent at head. A drop or rename can cause this. "
+            "Check the change evidence and the consumer's surviving reference."
+        )
     writer = row.finding.writer
     if writer:
         with st.expander(f"Writer evidence · {writer.operation}", expanded=True):
             st.text(writer.writer_id)
             _evidence(writer.evidence)
-    for item in row.finding.evidence:
-        _evidence(item)
+    for index, item in enumerate(row.finding.evidence):
+        _finding_evidence(row.finding_id, index, item)
     _source_context(service, detail, row)
     st.subheader("Dependency hops")
     if not row.hops:
@@ -489,6 +500,10 @@ def _blast_radius(service: ReportService, detail: ReportDetail) -> None:
 
 def _source_context(service: ReportService, detail: ReportDetail, row: ImpactRow) -> None:
     with st.expander("Source context and base-vs-head diff"):
+        st.caption(
+            "Locations are unique and sorted by file and line. "
+            "Evidence numbers follow report order."
+        )
         choices = {(span.file, span.line) for span in row.finding.evidence}
         choices.update((span.file, span.line) for hop in row.hops for span in hop.evidence)
         if row.finding.writer:
@@ -641,6 +656,50 @@ def _synthesis(detail: ReportDetail) -> None:
             for claim in specialist.claims:
                 st.text(f"[{claim.certainty.value}] {claim.statement}")
                 st.text(f"{claim.finding_id} · {', '.join(claim.evidence_ids)}")
+    citations = dict.fromkeys(
+        pointer
+        for specialist in result.specialists
+        for claim in specialist.claims
+        for pointer in (claim.finding_id, *claim.evidence_ids)
+    )
+    if citations:
+        with st.expander("Inspect a citation"):
+            pointer = st.selectbox(
+                "Report citation", list(citations), index=None,
+                key=f"citation-{detail.report.report_id}",
+            )
+            if pointer is not None:
+                _show_citation(detail, pointer)
+
+
+def _show_citation(detail: ReportDetail, pointer: str) -> None:
+    report = detail.report
+    diagnostic_match = re.fullmatch(r"/diagnostics/([0-9]{1,10})", pointer)
+    if diagnostic_match and (index := int(diagnostic_match[1])) < len(report.diagnostics):
+        diagnostic = report.diagnostics[index]
+        st.text(f"{pointer} · {diagnostic.rule_id} · {diagnostic.certainty}")
+        st.text(diagnostic.reason)
+        if diagnostic.file:
+            location = diagnostic.file
+            if diagnostic.line is not None:
+                location = f"{location}:{diagnostic.line}"
+            st.text(f"{diagnostic.revision or 'Revision unspecified'} · {location}")
+        if diagnostic.snippet:
+            st.code(diagnostic.snippet, language=None)
+        return
+
+    finding_match = re.fullmatch(r"(/findings/([0-9]{1,10}))(?:/evidence/([0-9]{1,10}))?", pointer)
+    if finding_match and (index := int(finding_match[2])) < len(report.findings):
+        finding = report.findings[index]
+        evidence_index = int(finding_match[3]) if finding_match[3] is not None else None
+        if evidence_index is None or evidence_index < len(finding.evidence):
+            st.text(f"{finding_match[1]} · {finding.rule_id} · {finding.certainty.value}")
+            st.text(f"{finding.target_id} ← {finding.consumer_id}")
+            for number, item in enumerate(finding.evidence):
+                if evidence_index is None or number == evidence_index:
+                    _finding_evidence(finding_match[1], number, item)
+            return
+    st.info("This citation is unavailable in the stored report.")
 
 
 def _migration(detail: ReportDetail) -> None:
@@ -662,6 +721,10 @@ def _migration(detail: ReportDetail) -> None:
             for check in step.checks:
                 st.write(check)
     st.subheader("Verification checks")
+    st.caption(
+        "Preflight checks evaluate report, plan, and review evidence. "
+        "Run operational tests separately and provide fresh evidence for post-step checks."
+    )
     if detail.verification is None:
         st.caption("Structural verification was not requested.")
         return

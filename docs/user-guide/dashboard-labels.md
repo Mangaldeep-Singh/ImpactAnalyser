@@ -70,7 +70,9 @@ findings within the reported totals. Inspect these for possible side effects.
   callable body reviews, writes that can affect readers, signature
   compatibility and training-serving skew. See the [finding kinds](complete-manual.md#blast-radius--code) for how to
   act on each one.
-- Evidence shows `base` or `head`, file, line or line range, rule, adapter,
+- **Evidence {index} · {citation}** preserves the order in the report.
+  **Evidence location** shows unique locations sorted by file and line.
+  Evidence shows `base` or `head`, file, line or line range, rule, adapter,
   certainty, and a snippet when available. Read both sides to distinguish
   the original declaration from the surviving consumer or changed
   declaration. **Confidence** is the analyser's score for that finding.
@@ -152,6 +154,9 @@ in that exact report. The omitted counts indicate evidence-budget limits.
 **Deterministic fallback** means the result used the local fallback and
 displays why. Use the brief to prioritize what to read. Verify the cited
 evidence before relying on a claim in a release decision.
+
+Expand **Inspect a citation** and choose a **Report citation** to inspect
+the finding, exact numbered evidence span, or diagnostic behind a claim.
 
 ## Migration & verification
 

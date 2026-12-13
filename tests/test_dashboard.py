@@ -221,8 +221,37 @@ def test_dashboard_renders_report(case, metric, value, heading, monkeypatch, tmp
     if case == "breaking":
         assert app.get("vega_lite_chart") or app.get("arrow_vega_lite_chart")
         assert any("schema.sql:1" in text.value for text in app.text)
+        assert any(text.value == "Evidence 0 · /findings/0/evidence/0" for text in app.text)
+        assert any("A drop or rename can cause this." in item.value for item in app.caption)
         assert any("Hop 1" in expander.label for expander in app.expander)
     if case in {"ambiguous", "oracle"}:
         assert len(detail.gates.in_scope) == 1
         assert any("baseline diagnostics" in expander.label for expander in app.expander)
         assert any("/diagnostics/0" in text.value for text in app.text)
+
+
+@pytest.mark.parametrize(
+    ("case", "citation", "expected"),
+    [
+        ("breaking", "/findings/0/evidence/1", "Evidence 1 · /findings/0/evidence/1"),
+        ("ambiguous", "/diagnostics/0", "/diagnostics/0 · link.ambiguous · unknown"),
+    ],
+)
+def test_dashboard_inspects_grounded_citations(case, citation, expected, monkeypatch, tmp_path):
+    testing = pytest.importorskip("streamlit.testing.v1")
+    monkeypatch.setenv("IMPACTANALYSER_STORE_DIR", str(tmp_path))
+    monkeypatch.setenv("IMPACTANALYSER_REPOSITORY_ROOT", str(tmp_path))
+    app = testing.AppTest.from_file(str(DASHBOARD), default_timeout=25).run()
+    app.radio[0].set_value("Load report").run()
+    app.session_state["active_report"] = _detail(case)
+    app.run()
+
+    inspector = next(item for item in app.expander if item.label == "Inspect a citation")
+    selector = next(item for item in inspector.selectbox if item.label == "Report citation")
+    selector.select(citation).run()
+
+    assert not app.exception
+    inspector = next(item for item in app.expander if item.label == "Inspect a citation")
+    assert any(item.value == expected for item in inspector.text)
+    if case == "breaking":
+        assert not any(item.value.startswith("Evidence 0 ·") for item in inspector.text)

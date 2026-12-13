@@ -501,3 +501,16 @@ dashboard tests also verify that moving a selected branch refreshes its
 language profile. Git history and ref discovery returned
 `13 passed in 81.56s (0:01:21)`
 (`test-logs/20261212T084319Z-e0f21411.log`).
+
+## 2026-12-13 — Stage 15 dashboard evidence review
+
+Finding details now show numbered, report-local evidence citations. The risk
+brief can open the exact saved finding, evidence span or diagnostic. Source
+context distinguishes location order from evidence order. Removal findings and
+structural preflight now display guidance on what to verify next.
+
+Dashboard AppTest returned `13 passed in 42.44s`
+(`test-logs/20261213T071937Z-3c9abefe.log`). Ruff passed and mypy reported
+`Success: no issues found in 67 source files`
+(`test-logs/20261213T071936Z-93275e67.log`,
+`test-logs/20261213T071937Z-65d1e133.log`).
