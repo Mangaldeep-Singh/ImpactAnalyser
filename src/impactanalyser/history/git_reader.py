@@ -151,16 +151,27 @@ class GitReader:
             .splitlines()
         )
 
-    def _ref_category(self, namespace: str) -> list[str]:
+    def _ref_category(self, namespace: str) -> tuple[list[str], bool, bool]:
         output = self._git(
             "for-each-ref", f"--count={_REF_LIMIT + 1}", "--sort=refname",
             "--format=%(refname)", namespace,
         )
-        return [_decode_utf8_path(ref).removeprefix(namespace) for ref in output.splitlines()]
+        rows = output.splitlines()
+        names = []
+        omitted = False
+        for ref in rows:
+            try:
+                names.append(ref.decode().removeprefix(namespace))
+            except UnicodeDecodeError:
+                omitted = True
+        return names, len(rows) > _REF_LIMIT, omitted
 
-    def _current_branch(self) -> str | None:
+    def _current_branch(self) -> tuple[str | None, bool]:
         ref = self._git("symbolic-ref", "--quiet", "HEAD", accepted=(0, 1)).strip()
-        return _decode_utf8_path(ref).removeprefix("refs/heads/") or None
+        try:
+            return ref.decode().removeprefix("refs/heads/") or None, False
+        except UnicodeDecodeError:
+            return None, True
 
     def _local_branch_tip(self, branch: str) -> bytes:
         # Unlike rev-parse, show-ref verifies an exact name without revision suffix expansion.
@@ -170,16 +181,15 @@ class GitReader:
 
     def list_refs(self) -> RepositoryRefs:
         """List local ref names without contacting remotes or refreshing the index."""
-        current = self._current_branch()
+        current, current_omitted = self._current_branch()
         head = self._git("rev-parse", "--verify", "--quiet", "HEAD^{commit}", accepted=(0, 1))
         head_sha = head.strip().decode("ascii") or None
         if head_sha is not None and not _OID.fullmatch(head_sha):
             raise HistoryError("Invalid HEAD object ID")
 
-        local = self._ref_category("refs/heads/")
-        remote = self._ref_category("refs/remotes/")
-        tags = self._ref_category("refs/tags/")
-        local_truncated = len(local) > _REF_LIMIT
+        local, local_truncated, local_omitted = self._ref_category("refs/heads/")
+        remote, remote_truncated, remote_omitted = self._ref_category("refs/remotes/")
+        tags, tags_truncated, tags_omitted = self._ref_category("refs/tags/")
         priority: list[str] = []
         for branch in dict.fromkeys(("main", "master", current)):
             if branch is not None and (
@@ -195,8 +205,12 @@ class GitReader:
             remote_branches=tuple(remote[:_REF_LIMIT]),
             tags=tuple(tags[:_REF_LIMIT]),
             local_branches_truncated=local_truncated,
-            remote_branches_truncated=len(remote) > _REF_LIMIT,
-            tags_truncated=len(tags) > _REF_LIMIT,
+            remote_branches_truncated=remote_truncated,
+            tags_truncated=tags_truncated,
+            non_utf8_refs_omitted=(
+                current_omitted or local_omitted or remote_omitted or tags_omitted
+            ),
+            current_branch_non_utf8=current_omitted,
         )
 
     def tree_files(self, sha: str, *, path: str | None = None) -> list[tuple[str, str, str, int]]:
@@ -253,11 +267,19 @@ class GitReader:
             raise HistoryError("Comparison requires a unique available merge base")
         branch = None
         if head == "HEAD":
-            branch = self._current_branch()
-        elif not head.startswith(("refs/remotes/", "refs/tags/")):
+            branch, _ = self._current_branch()
+        elif head.startswith("refs/heads/"):
             local = head.removeprefix("refs/heads/")
             if self._local_branch_tip(local) == head_sha.encode("ascii"):
                 branch = local
+        elif not head.startswith("refs/"):
+            symbolic = self._git(
+                "rev-parse", "--symbolic-full-name", "--verify", "--quiet",
+                "--end-of-options", head, accepted=(0, 1),
+            ).strip()
+            exact = f"refs/heads/{head}".encode()
+            if symbolic == exact and self._local_branch_tip(head) == head_sha.encode("ascii"):
+                branch = head
         return Comparison(
             requested_base=base,
             requested_head=head,

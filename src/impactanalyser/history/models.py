@@ -31,6 +31,8 @@ class RepositoryRefs(HistoryRecord):
     local_branches_truncated: bool
     remote_branches_truncated: bool
     tags_truncated: bool
+    non_utf8_refs_omitted: bool = False
+    current_branch_non_utf8: bool = False
 
 
 class Revision(HistoryRecord):

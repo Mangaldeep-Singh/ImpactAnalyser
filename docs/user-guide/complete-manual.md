@@ -166,7 +166,7 @@ Use the exact prefixes below. Report IDs must be canonical UUID strings.
 | `GET /v1/health` | None. Version, API version, report schema version and status. |
 | `POST /v1/compare` | Required JSON `repo_path`; `base` defaults to `main`. Omitted/null `head` uses `HEAD` in committed mode. `working_tree`, `include_synthesis`, `include_plan`, `include_verification` default false; verification also requests a plan. Omit or null `head` for a preview. Optional `languages` array has at most 64 supported keys. Returns **201** with persisted report and enrichment. |
 | `POST /api/v1/repos/profile` | JSON `repo_path`, optional `ref` (default `HEAD`). Returns the resolved commit and supported/unsupported families with counts and layers, plus skips. |
-| `POST /api/v1/repos/refs` | JSON `repo_path` (1–4096 characters). Returns branch, HEAD, suggested base, arrays of names and the three truncation flags. Applies the configured repository scope. Invalid, non-Git and out-of-scope paths return 400; invalid body fields return 422. |
+| `POST /api/v1/repos/refs` | JSON `repo_path` (1–4096 characters). Returns branch, HEAD, suggested base, arrays of names, three truncation flags, and flags for omitted non-UTF-8 names and a non-UTF-8 current branch. Applies the configured repository scope. Invalid, non-Git and out-of-scope paths return 400. Invalid body fields return 422. |
 | `POST /v1/callers` | JSON `repo_path`, `symbol`, optional `ref` (default `HEAD`). Returns direct calls and transitive caller paths with certainty and evidence. |
 | `POST /v1/source-search` | JSON `repo_path`, `query` (1–512 characters), `mode` (`callable`, `identifier`, `text` or `regex`), optional `ref` (default `HEAD`). Returns the resolved commit, matches, and result and scan limit indicators. Invalid queries and regex timeouts return 400. |
 | `GET /v1/reports` | `limit` 1–100 (default 50). Returns unexpired report summaries. |
@@ -218,7 +218,10 @@ The page starts with **ImpactAnalyser** and **Read-only revision comparison**. C
 **Workflow → Load report** opens **Stored reports**. **Recent comparisons** lists base → target and creation time in UTC, with no selection initially. **Or enter report ID** overrides the selection when populated. The **Load report** form button fetches the existing report and its saved enrichment from the configured store, without rerunning the comparison. Choose a row or enter its canonical UUID. If nothing happens, check that you clicked the form button. “Choose a comparison or enter a valid report ID.” calls for selecting a row or correcting the UUID. “Report not found or expired.” calls for checking the UUID, store and retention. “Report store unavailable.” calls for checking the store location and access. If you see “No reports have been stored yet.”, run a comparison in the same store first.
 
 The selectors display local branches first, then `HEAD`, then refs
-labelled **Remote: {name}** and **Tag: {name}**. Equal names across these
+labelled **Remote: {name}** and **Tag: {name}**. A branch named `HEAD` is
+shown as **Local: HEAD**. If Git has ref names that cannot be displayed
+as UTF-8, select **HEAD** or enter a commit SHA to use those commits.
+Equal names across these
 groups resolve separately. If the ref list is truncated, choose
 **Custom ref or commit SHA** for an omitted ref. A typed selector or SHA
 must resolve to a local commit before analysis.

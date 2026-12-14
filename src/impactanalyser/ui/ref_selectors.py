@@ -38,6 +38,8 @@ def discover_refs(
         refs.local_branches_truncated or refs.remote_branches_truncated or refs.tags_truncated
     ):
         st.caption("Ref list truncated. Use a custom ref to select an omitted entry.")
+    if refs is not None and refs.non_utf8_refs_omitted:
+        st.caption("Some ref names could not be displayed as UTF-8. Use HEAD or a commit SHA.")
     return refs, changed or refresh
 
 
@@ -46,12 +48,17 @@ def select_ref(
     suggested_base: bool = False, disabled: bool = False,
     on_change: Callable[[], None],
 ) -> str | None:
-    labels = {f"refs/heads/{name}": name for name in refs.local_branches}
+    labels = {
+        f"refs/heads/{name}": "Local: HEAD" if name == "HEAD" else name
+        for name in refs.local_branches
+    }
     labels["HEAD"] = "HEAD"
     labels.update({f"refs/remotes/{name}": f"Remote: {name}" for name in refs.remote_branches})
     labels.update({f"refs/tags/{name}": f"Tag: {name}" for name in refs.tags})
     labels[_CUSTOM] = _CUSTOM_LABEL
-    default = f"refs/heads/{refs.default_base}" if suggested_base else "HEAD"
+    default = "HEAD"
+    if suggested_base and (refs.default_base != "HEAD" or refs.current_branch == "HEAD"):
+        default = f"refs/heads/{refs.default_base}"
     options = list(labels)
     if st.session_state.get(key) not in labels:
         st.session_state.pop(key, None)

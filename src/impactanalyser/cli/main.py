@@ -48,7 +48,8 @@ def refs(repo: Path, format: OutputFormat = OutputFormat.text) -> None:
     if format == OutputFormat.json:
         typer.echo(report.model_dump_json(indent=2))
         return
-    typer.echo(f"Current branch: {report.current_branch or '(detached)'}")
+    current_fallback = "(non-UTF-8 name)" if report.current_branch_non_utf8 else "(detached)"
+    typer.echo(f"Current branch: {report.current_branch or current_fallback}")
     typer.echo(f"HEAD: {report.head_sha or '(no commit)'}")
     typer.echo(f"Suggested base: {report.default_base}")
     for label, names, truncated in (
@@ -60,6 +61,8 @@ def refs(repo: Path, format: OutputFormat = OutputFormat.text) -> None:
         typer.echo(f"{label}{suffix}:")
         for name in names:
             typer.echo(f"  {name}")
+    if report.non_utf8_refs_omitted:
+        typer.echo("Some ref names could not be displayed as UTF-8. Use HEAD or a commit SHA.")
 
 @app.command()
 def profile(

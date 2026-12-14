@@ -74,6 +74,35 @@ def test_comparison_resolves_branch_provenance_without_listing_refs(repository, 
     for selector in ("refs/tags/main", "refs/remotes/origin/main", "refs/heads/main~1"):
         comparison = reader.compare(base, selector)
         assert comparison.branch is None and comparison.head_sha == base
+    git(repo, "update-ref", "refs/tags/main", head)
+    comparison = reader.compare(base, "main")
+    assert comparison.branch is None and comparison.head_sha == head
+
+
+def test_non_utf8_ref_names_do_not_disable_discovery(repository, tmp_path, monkeypatch):
+    repo, base, head = repository
+    invoke_git = GitReader._git
+
+    def git_with_raw_refs(reader, *args, **kwargs):
+        if args[0] == "symbolic-ref":
+            return b"refs/heads/old-\xff\n"
+        result = invoke_git(reader, *args, **kwargs)
+        if args[0] == "for-each-ref" and args[-1] == "refs/tags/":
+            return result + b"refs/tags/legacy-\xff\n"
+        return result
+
+    monkeypatch.setattr(GitReader, "_git", git_with_raw_refs)
+    client = TestClient(create_app(ReportService(tmp_path / "reports", tmp_path)))
+    response = client.post(ENDPOINT, json={"repo_path": str(repo)})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["local_branches"] == ["main"] and payload["tags"] == ["base"]
+    assert payload["current_branch"] is None and payload["current_branch_non_utf8"]
+    assert payload["head_sha"] == head and payload["default_base"] == "main"
+    assert payload["non_utf8_refs_omitted"] and not payload["tags_truncated"]
+    cli = CliRunner().invoke(app, ["refs", str(repo)])
+    assert cli.exit_code == 0 and "ref names could not be displayed" in cli.stdout
+    assert GitReader(repo).compare(base, "HEAD").branch is None
 
 
 def test_each_ref_category_is_bounded_and_priority_branches_survive_the_cap(repository):
@@ -144,6 +173,7 @@ def test_comparison_selectors_follow_target_and_handle_custom_and_invalid_paths(
     git(repo, "add", "model.py")
     git(repo, "commit", "-m", "add Python")
     git(repo, "branch", "python")
+    git(repo, "update-ref", "refs/heads/HEAD", git(repo, "rev-parse", "HEAD"))
     git(repo, "switch", "--detach", head)
     git(repo, "branch", "-f", "main", base)
     git(repo, "tag", "main", head)
@@ -154,10 +184,12 @@ def test_comparison_selectors_follow_target_and_handle_custom_and_invalid_paths(
     ui.text_input(key="comparison_repo").set_value(str(repo)).run()
     assert ui.selectbox(key="base_ref").value == "refs/heads/main"
     assert ui.selectbox(key="target_ref").options == [
-        "main", "python", "HEAD", "Remote: origin/main", "Tag: base", "Tag: main",
+        "main", "Local: HEAD", "python", "HEAD", "Remote: origin/main", "Tag: base", "Tag: main",
         "Custom ref or commit SHA",
     ]
     assert not ui.multiselect
+    ui.selectbox(key="target_ref").set_value("refs/heads/HEAD").run()
+    assert ui.multiselect(key="profile_selection").options == ["Python (1)"]
     ui.selectbox(key="target_ref").set_value("refs/heads/python").run()
     assert ui.multiselect(key="profile_selection").options == ["Python (1)"]
     ui.selectbox(key="target_ref").set_value("").run()
