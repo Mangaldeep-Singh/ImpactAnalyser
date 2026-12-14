@@ -4,6 +4,8 @@ Record user-visible changes under Unreleased. At release, move entries to a vers
 
 ## Unreleased
 
+## [0.1.0] - 2026-12-14
+
 ### Added
 
 - SDLC roadmap, feasibility assessment, test strategy, development log, decision register and reusable documentation templates.
@@ -17,6 +19,8 @@ Record user-visible changes under Unreleased. At release, move entries to a vers
 - Multi-platform CI and tagged wheel and sdist verification workflows.
 - Callable wildcard, Python identifier, literal text and regular-expression search
   across committed source in the dashboard and local HTTP API.
+- Bounded Git ref discovery in the CLI and API, and branch selectors in the dashboard.
+- Numbered finding evidence and citation inspection in the grounded risk brief.
 
 ### Changed
 
@@ -28,6 +32,8 @@ Record user-visible changes under Unreleased. At release, move entries to a vers
 
 - Blast-radius graph labels use the active dashboard text color.
 - Hosted Unix mypy checks and wheel smoke tests in fresh builder environments.
+- Ref discovery tolerates non-UTF-8 names and distinguishes the special `HEAD`
+  from a branch of the same name.
 
 ### Security
 
@@ -36,3 +42,5 @@ Record user-visible changes under Unreleased. At release, move entries to a vers
 ### Deprecated
 
 ### Removed
+
+[0.1.0]: https://github.com/Mangaldeep-Singh/ImpactAnalyser/tree/v0.1.0

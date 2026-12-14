@@ -514,3 +514,44 @@ Dashboard AppTest returned `13 passed in 42.44s`
 `Success: no issues found in 67 source files`
 (`test-logs/20261213T071936Z-93275e67.log`,
 `test-logs/20261213T071937Z-65d1e133.log`).
+
+## 2026-12-14 — v0.1.0 release and first maintenance baseline
+
+An independent read-only review of `26a9543..ce74a5f` checked Git ref
+discovery and provenance, dashboard branch selectors, and citation
+inspection for correctness, trust boundaries, and platform behavior.
+The fix preserves discovery when Git returns a non-UTF-8 ref, distinguishes
+an actual branch named `HEAD` from Git's special `HEAD`, and withholds
+branch provenance for ambiguous bare selectors even when the tag and
+branch share a commit. The independent follow-up reviewed the regression
+cases and found no remaining release blocker. The citation inspector
+resolves bounded indices within the stored report and renders text.
+
+The verified release candidate was
+`aa1531ec766ae5b5696b8f58c055cd4f44846ba4`. Local results for its tree:
+
+| Check | Result | Local log |
+|---|---|---|
+| mypy `--platform win32` | Success: no issues found in 67 source files | `test-logs/20261214T142208Z-0c5d5917.log` |
+| mypy `--platform linux` | Success: no issues found in 67 source files | `test-logs/20261214T142310Z-d754ca66.log` |
+| mypy `--platform darwin` | Success: no issues found in 67 source files | `test-logs/20261214T142411Z-59ff27dd.log` |
+| Ruff | All checks passed! | `test-logs/20261214T142509Z-7403bf89.log` |
+| pytest | 343 passed, 1 skipped in 402.65s (0:06:42). Local Windows symlink creation required an unavailable privilege (WinError 1314). | `test-logs/20261214T142213Z-521b6e18.log` |
+
+All seven jobs passed in the [candidate CI run](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/49309477056):
+Windows, Linux and macOS on Python 3.12 and 3.15, plus Linux clean-wheel smoke.
+The annotated `v0.1.0` tag peels to the same candidate SHA on origin.
+The [tagged package workflow](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/49318350329)
+passed and uploaded the [verified distribution artifact](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/49318350329/artifacts/16767817983).
+Monitoring logs are `test-logs/20261214T142939Z-48dc63e5.log` and
+`test-logs/20261214T151122Z-d2e44d6e.log`.
+
+For the initial maintenance baseline, the legacy SQLite v1 archive and current
+preview report compatibility fixture passed on the tagged tree, as did the
+read-only ClearLedger inventory test (`2 passed in 6.14s`,
+`test-logs/20261214T151308Z-fe0f1772.log`). ClearLedger remained on `main` at
+`8743074` with an empty status. The GitHub issue tracker returned zero open
+issues at closeout. Future regressions use the version, platform, revision pair,
+coverage, and finding or diagnostic ID capture process in
+[Maintenance and release procedures](maintenance.md). The tag, green CI run,
+and package artifact establish the release reference for subsequent checks.
