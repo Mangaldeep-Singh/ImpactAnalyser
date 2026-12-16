@@ -39,9 +39,13 @@ See the [workflow guide](user-guide/workflow-governance.md).
 
 Foundation (1–6) feeds inventory (7). Revision provenance (8) and semantic analysis (9–11) join at impact reporting (12). For the full product, the longest precedence chain by stage count is 1 → 2 → 3 → 4 → 5 → 6 → 7 → 9 → 10 → 11 → 12 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20. Stage 8 can proceed alongside 9–11 after inventory acceptance. This is a dependency-based critical path; elapsed-time criticality requires estimates. Apply testing and security throughout; stages 16–18 are integrated acceptance gates.
 
-The Windows, Linux and macOS matrix and clean-wheel job passed for
-`2722684`. Tagged package verification, deployment approval and the
-first maintenance cycle remain open.
-[Hosted CI evidence](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/48854533600/attempts/3) ·
+On 14 December 2026, all seven hosted CI jobs and tagged package
+verification passed for `v0.1.0` at `aa1531e`. The initial maintenance
+baseline recorded passing SQLite v1 compatibility and ClearLedger inventory
+checks, along with an issue tracker review. Operational deployment requires
+separate approval.
+[Hosted CI evidence](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/49309477056) ·
+[Tagged package verification](https://github.com/Mangaldeep-Singh/ImpactAnalyser/actions/runs/49318350329) ·
+[Release record](development-log.md#2026-12-14--v010-release-and-first-maintenance-baseline) ·
 [Security and performance](security-and-performance.md) ·
 [Maintenance](maintenance.md)
